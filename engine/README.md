@@ -41,6 +41,28 @@ with Samsung's tone curve and sharpening), reporting exposure and colour distanc
 `matched_*` columns come from a second render in Display P3 with exposure adjusted until the
 median luminance matches, which isolates colour from tone and gamut differences.
 
+## Measuring neutral surfaces
+
+```
+uv run inspo measure photo.dng --region paper:0.35,0.58,0.20,0.10
+uv run inspo measure --regions ../../dataset/2026-12-01-c1b/regions.toml --csv out/c1b.csv
+uv run inspo measure photo.dng --annotate out/preview --grid     # preview with a 10 % grid
+```
+
+Regions are `x, y, w, h` in fractions of the displayed (rotated) image. For each region the
+command reports:
+
+- the illuminant the region implies if it is neutral (CCT, Duv), next to the one implied by
+  AsShotNeutral;
+- their distance in CIE 1960 uv;
+- the region's colour after the camera white balance, in our pipeline and in the embedded Samsung
+  JPEG, as CIELAB a\*b\* with the region scaled to L\* ≈ 92, so exposure and tone curve do not
+  affect the numbers;
+- the pixel-to-pixel chromaticity spread inside the region (low means a uniform surface).
+
+A regions file lists `[[file]]` entries with a `path` relative to the file and
+`[[file.region]]` entries with `label` and `rect`.
+
 ## Parameters
 
 Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TOML files.

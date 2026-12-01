@@ -60,3 +60,27 @@ def contact_sheet(
         r, c = divmod(i, columns)
         sheet.paste(cell, (gap + c * (cell_w + gap), gap + r * (cell_h + gap)))
     return sheet
+
+
+def annotate(
+    img: np.ndarray,
+    boxes: list[tuple[str, tuple[float, float, float, float]]] = (),
+    grid: bool = False,
+) -> Image.Image:
+    """Draw labelled rectangles (fractions of the image) and optionally a 10 % grid."""
+    im = Image.fromarray(img).convert("RGB")
+    d = ImageDraw.Draw(im)
+    w, h = im.size
+    font = _font(max(12, w // 60))
+    if grid:
+        for i in range(1, 10):
+            x, y = round(w * i / 10), round(h * i / 10)
+            d.line([(x, 0), (x, h)], fill=(255, 255, 0), width=1)
+            d.line([(0, y), (w, y)], fill=(255, 255, 0), width=1)
+            d.text((x + 3, 3), f".{i}", fill=(255, 255, 0), font=font)
+            d.text((3, y + 3), f".{i}", fill=(255, 255, 0), font=font)
+    for label, (x, y, bw, bh) in boxes:
+        x0, y0, x1, y1 = x * w, y * h, (x + bw) * w, (y + bh) * h
+        d.rectangle([x0, y0, x1, y1], outline=(255, 0, 255), width=max(2, w // 400))
+        d.text((x0 + 4, y0 + 2), label, fill=(255, 0, 255), font=font)
+    return im

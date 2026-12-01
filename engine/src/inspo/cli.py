@@ -12,10 +12,11 @@ import numpy as np
 from .color.dng_matrix import camera_to_xyz
 from .compare import compare, samsung_linear, samsung_thumbnail
 from .dng.reader import read_dng, read_preview
+from .measure import Region, load_regions_file, measure_regions
 from .output import orient, save, to_uint8
 from .render.params import RenderParams
 from .render.reference import render
-from .sheet import contact_sheet
+from .sheet import annotate, contact_sheet
 
 DEFAULT_PRESET = Path(__file__).resolve().parents[2] / "presets" / "neutral.toml"
 
@@ -179,7 +180,89 @@ def cmd_batch(args) -> int:
     return 0
 
 
+def _parse_region(text: str) -> Region:
+    label, _, nums = text.rpartition(":")
+    values = tuple(float(v) for v in nums.split(","))
+    if len(values) != 4:
+        raise argparse.ArgumentTypeError(f"region must be LABEL:x,y,w,h, got {text!r}")
+    return Region(label or "region", values)
+
+
+def _fmt_ab(ab) -> str:
+    return "—" if ab is None else f"{ab[0]:+6.1f} {ab[1]:+6.1f}"
+
+
+def cmd_measure(args) -> int:
+    jobs: list[tuple[Path, list[Region]]] = []
+    if args.regions:
+        jobs += load_regions_file(args.regions)
+    jobs += [(Path(f), list(args.region)) for f in args.files]
+    if not jobs:
+        print("nothing to measure: pass files and/or --regions", file=sys.stderr)
+        return 1
+
+    rows = []
+    header = (
+        f"{'file':34s} {'region':14s} {'implied':>16s} {'samsung':>16s} {'Δuv e3':>7s} "
+        f"{'ours a* b*':>13s} {'jpeg a* b*':>13s} {'spread':>7s} {'px':>8s}"
+    )
+    print(header)
+    for path, regions in jobs:
+        img = read_dng(path)
+        md = img.metadata
+        samsung = read_preview(path)
+        results = measure_regions(img, regions, samsung) if regions else []
+        for m in results:
+            print(
+                f"{path.name[:34]:34s} {m.label[:14]:14s} "
+                f"{m.implied_cct:6.0f} K {m.implied_duv * 1e3:+5.1f}  "
+                f"{m.samsung_cct:6.0f} K {m.samsung_duv * 1e3:+5.1f}  "
+                f"{m.delta_uv * 1e3:7.1f} {_fmt_ab(m.residual_ab):>13s} "
+                f"{_fmt_ab(m.samsung_jpeg_ab):>13s} {m.uv_spread * 1e3:7.2f} {m.pixels:8d}"
+                + (f"  clipped {m.clipped_pct:.1f}%" if m.clipped_pct else "")
+            )
+            rows.append(
+                {
+                    "file": path.name,
+                    "region": m.label,
+                    "rect": json.dumps(next(r.rect for r in regions if r.label == m.label)),
+                    "implied_cct": round(m.implied_cct),
+                    "implied_duv_e3": round(m.implied_duv * 1e3, 2),
+                    "implied_x": round(float(m.implied_xy[0]), 5),
+                    "implied_y": round(float(m.implied_xy[1]), 5),
+                    "samsung_cct": round(m.samsung_cct),
+                    "samsung_duv_e3": round(m.samsung_duv * 1e3, 2),
+                    "delta_uv_e3": round(m.delta_uv * 1e3, 2),
+                    "ours_a": round(m.residual_ab[0], 2),
+                    "ours_b": round(m.residual_ab[1], 2),
+                    "jpeg_a": round(m.samsung_jpeg_ab[0], 2) if m.samsung_jpeg_ab else "",
+                    "jpeg_b": round(m.samsung_jpeg_ab[1], 2) if m.samsung_jpeg_ab else "",
+                    "uv_spread_e3": round(m.uv_spread * 1e3, 3),
+                    "pixels": m.pixels,
+                    "clipped_pct": round(m.clipped_pct, 2),
+                }
+            )
+        if args.annotate:
+            res = render(img, _load_params(args.preset), bin_factor=max(1, md.width // 1200))
+            thumb = to_uint8(orient(res.image, md.orientation))
+            boxes = [(r.label, r.rect) for r in regions]
+            out = Path(args.annotate) / f"{path.stem}.jpg"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            annotate(thumb, boxes, grid=args.grid).save(out, quality=88)
+
+    if args.csv and rows:
+        Path(args.csv).parent.mkdir(parents=True, exist_ok=True)
+        with open(args.csv, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+    return 0
+
+
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="inspo")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -201,6 +284,25 @@ def main(argv=None) -> int:
     pb.add_argument("--width", type=int, default=1000, help="approximate render width")
     pb.add_argument("--columns", type=int, default=3)
     pb.set_defaults(func=cmd_batch)
+
+    pm = sub.add_parser(
+        "measure",
+        help="illuminant implied by neutral regions and residual colour after white balance",
+    )
+    pm.add_argument("files", nargs="*")
+    pm.add_argument(
+        "--region",
+        action="append",
+        default=[],
+        type=_parse_region,
+        help="LABEL:x,y,w,h in fractions of the displayed image (repeatable)",
+    )
+    pm.add_argument("--regions", help="TOML file listing files and regions")
+    pm.add_argument("--annotate", help="folder for previews with the regions drawn")
+    pm.add_argument("--grid", action="store_true", help="draw a 10%% grid on the previews")
+    pm.add_argument("--csv", help="write results to a CSV file")
+    pm.add_argument("--preset")
+    pm.set_defaults(func=cmd_measure)
 
     args = p.parse_args(argv)
     return args.func(args)

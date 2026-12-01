@@ -53,6 +53,8 @@ def write_linear_dng(path, data, *, black=0, white=4095, extra=None, crop=None):
         (50720, 4, 2, (cw, ch), True),  # DefaultCropSize
         (50721, 10, 9, _srational(CM1), True),
         (50722, 10, 9, _srational(CM2), True),
+        (50723, 10, 9, _srational(CC), True),  # CameraCalibration1
+        (50724, 10, 9, _srational(CC), True),  # CameraCalibration2
         (50728, 5, 3, (497, 1024, 1024, 1024, 552, 1024), True),  # AsShotNeutral
         (50730, 10, 1, (3, 1), True),  # BaselineExposure
         (50778, 3, 1, 21, True),
