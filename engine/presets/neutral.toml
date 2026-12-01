@@ -1,0 +1,14 @@
+# Reference render: neutral tone curve, full white balance, sRGB output.
+
+[scene]
+exposure_ev = 0.0
+wb_adaptation = 1.0
+
+[tone]
+contrast = 1.2
+toe = 0.01
+mid_grey_out = 0.18
+white_ev = 6.5
+
+[output]
+output_space = "srgb"

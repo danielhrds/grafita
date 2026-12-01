@@ -1,0 +1,64 @@
+# engine
+
+Desktop prototype of the rendering engine: reads LinearRaw DNG files (Galaxy S25 Ultra Pro mode
+and Expert RAW) and renders them through a reference pipeline.
+
+```
+DNG (JPEG XL or lossless JPEG)
+  -> normalize (black/white level, ActiveArea, DefaultCrop)
+  -> camera RGB to XYZ D50 (AsShotNeutral, ForwardMatrix interpolated by CCT, DNG spec)
+  -> optional partial white balance (wb_adaptation)
+  -> ACEScg working space, BaselineExposure + exposure_ev
+  -> output primaries (sRGB or Display P3)
+  -> neutral tone curve, per channel
+  -> sRGB transfer function
+```
+
+The ProfileGainTableMap in Expert RAW files (Samsung's tone mapping) is ignored on purpose.
+GainMap opcodes are accepted only when they are identity, which is the case for every file
+tested so far; anything else raises instead of rendering silently wrong.
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/).
+
+```
+uv sync
+```
+
+## Usage
+
+```
+uv run inspo info photo.dng
+uv run inspo render photo.dng -o photo.jpg           # .jpg, .png or .tif (16 bit)
+uv run inspo render photo.dng -o photo.jpg --preset presets/neutral.toml
+uv run inspo batch [folder] -o out/batch              # renders, report.csv, contact-sheet.jpg
+```
+
+`batch` defaults to `$INSPO_DATASET`, or `../../dataset` relative to this folder. For each file
+it also compares the render with the full-size Samsung JPEG embedded in the DNG (Display P3,
+with Samsung's tone curve and sharpening), reporting exposure and colour distances separately.
+`matched_*` columns come from a second render in Display P3 with exposure adjusted until the
+median luminance matches, which isolates colour from tone and gamut differences.
+
+## Parameters
+
+Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TOML files.
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `exposure_ev` | 0 | -6..6 | exposure on top of BaselineExposure |
+| `wb_adaptation` | 1 | 0..1 | 1 neutralizes the scene light, 0 keeps it as recorded |
+| `contrast` | 1.2 | 0.8..2 | tone curve power |
+| `toe` | 0.01 | 0..0.1 | shadow compression |
+| `mid_grey_out` | 0.18 | 0.05..0.4 | display-linear value of scene mid grey |
+| `white_ev` | 6.5 | 2..12 | stops above mid grey that reach display white |
+| `output_space` | srgb | srgb, display-p3 | output primaries (P3 files are written untagged for now) |
+
+## Tests
+
+```
+uv run pytest
+```
+
+Tests with real files run when the dataset folder exists and are skipped otherwise.
