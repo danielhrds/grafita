@@ -1,8 +1,7 @@
-"""Reference render: WB -> interpolated ForwardMatrix -> ACEScg -> neutral curve -> display.
+"""Render: WB -> interpolated ForwardMatrix -> ACEScg -> exposure -> display transform.
 
-This is the correctness baseline the look will be built on and compared against, not the look.
-The tone curve is applied per channel in the output primaries, so it can never push a channel
-above display white; colours outside the output gamut are clipped at zero and counted.
+With the default ``reference`` display transform this is the correctness baseline the look is
+built on and compared against, not the look. Display transforms live in ``display``.
 """
 
 import time
@@ -11,13 +10,14 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..color.dng_matrix import CameraToXYZ, camera_to_xyz, partial_adaptation
-from ..color.spaces import OUTPUT_SPACES, XYZ_D50_TO_ACESCG, srgb_oetf
+from ..color.spaces import XYZ_D50_TO_ACESCG
 from ..dng.reader import DngImage
 from .defects import remove_hot_pixels
+from .display import display_transform
 from .exposure import AutoExposure, auto_exposure
 from .params import RenderParams
 from .pixels import apply_matrix, bin_pixels
-from .tone import ToneCurve
+from .tone import SCENE_GREY
 
 
 @dataclass
@@ -84,30 +84,22 @@ def render(img: DngImage, params: RenderParams, bin_factor: int = 1) -> RenderRe
     timings["exposure"] = time.perf_counter() - t
 
     t = time.perf_counter()
-    # camera -> ACEScg -> output primaries folded into one matrix: all steps are linear.
-    m = OUTPUT_SPACES[params.output_space] @ to_ws * scale
-    rgb = apply_matrix(lin, m)
+    ws = apply_matrix(lin, to_ws * scale)
     del lin
     timings["color"] = time.perf_counter() - t
 
     t = time.perf_counter()
-    oog = (rgb < 0.0).any(axis=-1)
-    oog_pct = 100.0 * float(oog.mean())
-    curve = ToneCurve(params.contrast, params.toe, params.mid_grey_out, params.white_ev)
-    rgb = curve(rgb)
-    timings["tone"] = time.perf_counter() - t
-
-    t = time.perf_counter()
-    out = srgb_oetf(rgb).astype(np.float32)
-    timings["encode"] = time.perf_counter() - t
+    out, dstats = display_transform(ws, params)
+    del ws
+    timings["display"] = time.perf_counter() - t
     timings["total"] = time.perf_counter() - t0
 
     stats = {
         "raw_clipped_pct": raw_clipped_pct,
-        "out_of_gamut_pct": oog_pct,
+        **dstats,
         "display_white_pct": 100.0 * float((out >= 254.5 / 255.0).any(axis=-1).mean()),
         "scene_max": float(img.raw.max() / md.white_level.max() * scale),
-        "white_scene": curve.white_scene,
+        "white_scene": SCENE_GREY * 2.0**params.white_ev,
         "auto_ev": auto.ev,
         "auto_raw_ev": auto.raw_ev,
         "hot_pixels": float(hot),

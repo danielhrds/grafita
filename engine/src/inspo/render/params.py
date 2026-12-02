@@ -44,7 +44,24 @@ SPECS: dict[str, Spec] = {
     "white_ev": Spec(
         6.5, 2.0, 12.0, "stops above scene mid grey where the curve reaches display white"
     ),
+    "chroma_path_strength": Spec(
+        1.0, 0.0, 1.0, "chroma: how much purity is removed at display white"
+    ),
+    "chroma_path_power": Spec(
+        3.0, 1.0, 8.0, "chroma: how late the roll-off to white starts (higher = later)"
+    ),
+    "gamut_threshold": Spec(
+        0.2, 0.0, 0.5, "chroma, agx: channel ratio below which colours are compressed into gamut"
+    ),
+    "agx_inset": Spec(0.2, 0.0, 0.6, "agx: channel mixing before the curve (desaturation)"),
+    "agx_outset": Spec(0.15, 0.0, 0.6, "agx: purity restored after the curve"),
+    "agx_min_ev": Spec(-10.0, -16.0, -4.0, "agx: stops below mid grey mapped to black"),
+    "agx_slope": Spec(2.3, 1.0, 4.0, "agx: sigmoid slope at mid grey, in log-encoded units"),
+    "agx_toe_power": Spec(1.5, 0.5, 4.0, "agx: toe sharpness"),
+    "agx_shoulder_power": Spec(1.5, 0.5, 4.0, "agx: shoulder sharpness"),
 }
+
+DISPLAY_TRANSFORMS = ("reference", "chroma", "agx", "aces2")
 
 OUTPUT_SPACES = ("srgb", "display-p3")
 
@@ -65,6 +82,16 @@ class RenderParams:
     toe: float = SPECS["toe"].default
     mid_grey_out: float = SPECS["mid_grey_out"].default
     white_ev: float = SPECS["white_ev"].default
+    chroma_path_strength: float = SPECS["chroma_path_strength"].default
+    chroma_path_power: float = SPECS["chroma_path_power"].default
+    gamut_threshold: float = SPECS["gamut_threshold"].default
+    agx_inset: float = SPECS["agx_inset"].default
+    agx_outset: float = SPECS["agx_outset"].default
+    agx_min_ev: float = SPECS["agx_min_ev"].default
+    agx_slope: float = SPECS["agx_slope"].default
+    agx_toe_power: float = SPECS["agx_toe_power"].default
+    agx_shoulder_power: float = SPECS["agx_shoulder_power"].default
+    display_transform: str = "reference"
     output_space: str = "srgb"
 
     def __post_init__(self):
@@ -73,6 +100,8 @@ class RenderParams:
                 v, s = getattr(self, f.name), SPECS[f.name]
                 if not s.lo <= v <= s.hi:
                     raise ValueError(f"{f.name}={v} outside [{s.lo}, {s.hi}]")
+        if self.display_transform not in DISPLAY_TRANSFORMS:
+            raise ValueError(f"display_transform must be one of {DISPLAY_TRANSFORMS}")
         if self.output_space not in OUTPUT_SPACES:
             raise ValueError(f"output_space must be one of {OUTPUT_SPACES}")
 

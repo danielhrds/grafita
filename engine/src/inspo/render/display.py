@@ -1,0 +1,180 @@
+"""Display transforms: scene-referred ACEScg to display-encoded RGB in the output space.
+
+Each transform is one way of mapping unbounded scene light into a display cube:
+
+- ``reference``: the neutral hyperbolic curve applied per channel in the output primaries.
+  Saturated highlights shift hue and lose purity on their own (channels clip one by one).
+- ``chroma``: the same curve applied to a norm of the pixel, with the pixel's RGB ratios kept;
+  purity is rolled off towards white as brightness approaches display white, and negative
+  ratios (outside the output gamut) are compressed smoothly. Hue stays put.
+- ``agx``: per-channel sigmoid in log2 space between two primaries matrices. The first mixes
+  the channels (desaturates) so that bright saturated colours travel towards white instead of
+  skewing; the second restores part of the purity afterwards.
+- ``aces2``: the ACES 2 output transform through OpenColorIO (optional dependency), as an
+  external reference.
+
+All take the same exposed scene-linear input, so differences come from the transform alone.
+"""
+
+from functools import cache
+
+import colour
+import numpy as np
+
+from ..color.spaces import OUTPUT_SPACES, srgb_oetf
+from .pixels import apply_matrix
+from .tone import SCENE_GREY, ToneCurve
+
+
+def display_transform(ws: np.ndarray, params) -> tuple[np.ndarray, dict[str, float]]:
+    """`ws` is exposed scene-linear ACEScg (H, W, 3). Returns encoded RGB in [0, 1] and stats."""
+    fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2}
+    return fn[params.display_transform](ws, params)
+
+
+def _curve(params) -> ToneCurve:
+    return ToneCurve(params.contrast, params.toe, params.mid_grey_out, params.white_ev)
+
+
+def _oog_pct(rgb: np.ndarray) -> float:
+    return 100.0 * float((rgb < 0.0).any(axis=-1).mean())
+
+
+def _reference(ws, params):
+    rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
+    oog = _oog_pct(rgb)
+    rgb = _curve(params)(rgb)
+    return srgb_oetf(rgb).astype(np.float32), {"out_of_gamut_pct": oog}
+
+
+def _compress_low(r: np.ndarray, threshold: float) -> np.ndarray:
+    """Ratios below `threshold` approach 0 asymptotically instead of going negative."""
+    if threshold <= 0.0:
+        return np.maximum(r, 0.0)
+    d = np.maximum(threshold - r, 0.0)
+    return np.where(r < threshold, threshold - d / (1.0 + d / threshold), r)
+
+
+def _chroma(ws, params):
+    rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
+    oog = _oog_pct(rgb)
+    norm = np.sqrt(np.mean(np.maximum(rgb, 0.0) ** 2, axis=-1, keepdims=True))
+    norm = np.maximum(norm, 1e-10)
+    ratio = _compress_low(rgb / norm, params.gamut_threshold)
+    t = _curve(params)(norm)
+    # purity falls towards white as the tone approaches display white
+    keep = 1.0 - params.chroma_path_strength * t**params.chroma_path_power
+    ratio = 1.0 + (ratio - 1.0) * keep
+    out = t * ratio
+    out /= np.maximum(out.max(axis=-1, keepdims=True), 1.0)
+    return srgb_oetf(np.clip(out, 0.0, 1.0)).astype(np.float32), {"out_of_gamut_pct": oog}
+
+
+_REC2020 = colour.RGB_COLOURSPACES["ITU-R BT.2020"]
+
+
+def _scaled_primaries_matrix(amount: float) -> np.ndarray:
+    """Rec.2020 RGB -> RGB on primaries pushed away from (amount > 0) the white point by
+    `amount` (relative distance in xy). Expressing colours on wider primaries mixes the
+    channels, i.e. desaturates them."""
+    w = np.asarray(_REC2020.whitepoint)
+    prim = w + (np.asarray(_REC2020.primaries) - w) * (1.0 + amount)
+    wide = colour.RGB_Colourspace("wide", prim, w, use_derived_matrix_RGB_to_XYZ=True)
+    return wide.matrix_XYZ_to_RGB @ _REC2020.matrix_RGB_to_XYZ
+
+
+@cache
+def _agx_matrices(inset: float, outset: float, output_space: str):
+    acescg_to_2020 = colour.matrix_RGB_to_RGB(
+        colour.RGB_COLOURSPACES["ACEScg"], _REC2020, "Bradford"
+    )
+    to_inset = _scaled_primaries_matrix(inset) @ acescg_to_2020
+    from_inset = np.linalg.inv(_scaled_primaries_matrix(outset))
+    out_name = _OUT_NAMES[output_space]
+    to_out = colour.matrix_RGB_to_RGB(_REC2020, colour.RGB_COLOURSPACES[out_name], "Bradford")
+    return to_inset, to_out @ from_inset
+
+
+DISPLAY_GAMMA = 2.4
+_OUT_NAMES = {"srgb": "sRGB", "display-p3": "Display P3"}
+
+
+def fit_to_gamut(lin: np.ndarray, output_space: str, threshold: float) -> np.ndarray:
+    """Brings colours into [0, 1] without hard edges. Channels are taken as ratios to the
+    pixel's luminance; ratios below `threshold` are compressed so they approach 0 smoothly
+    (a hard clip leaves a visible kink where a channel crosses zero). What still exceeds 1 is
+    pulled towards the grey of equal luminance. Hue and luminance are kept."""
+    y_row = colour.RGB_COLOURSPACES[_OUT_NAMES[output_space]].matrix_RGB_to_XYZ[1]
+    lum = np.maximum(lin @ y_row.astype(np.float32), 1e-10)[..., None]
+    lin = _compress_low(lin / lum, threshold) * lum
+    lum = np.minimum(lum, 1.0)
+    hi = lin.max(axis=-1, keepdims=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.where(hi > 1.0, (1.0 - lum) / (hi - lum), 1.0)
+    s = np.nan_to_num(np.clip(s, 0.0, 1.0))
+    return np.clip(lum + (lin - lum) * s, 0.0, 1.0)
+
+
+def agx_sigmoid(x, x0, y0, slope, toe_power, shoulder_power):
+    """Sigmoid through (x0, y0) with the given slope, approaching 0 and 1 asymptotically.
+    Toe and shoulder powers control how quickly each end bends."""
+    d = (x - x0) * slope
+    above = d > 0.0
+    limit = np.where(above, 1.0 - y0, y0)
+    p = np.where(above, shoulder_power, toe_power)
+    return y0 + d / (1.0 + np.abs(d / limit) ** p) ** (1.0 / p)
+
+
+@cache
+def agx_curve_coeffs(x0, target, slope, toe_power, shoulder_power) -> tuple[float, float, float]:
+    """(y0, y_at_0, y_at_1) such that the sigmoid rescaled to span [0, 1] over x in [0, 1]
+    passes through (x0, target). Rescaling moves the mid point, so y0 is found iteratively."""
+    y0 = target
+    for _ in range(50):
+        lo, hi = (float(agx_sigmoid(v, x0, y0, slope, toe_power, shoulder_power)) for v in (0, 1))
+        y0 = float(np.clip(y0 + target - (y0 - lo) / (hi - lo), 1e-4, 1 - 1e-4))
+    lo, hi = (float(agx_sigmoid(v, x0, y0, slope, toe_power, shoulder_power)) for v in (0, 1))
+    return y0, lo, hi
+
+
+def _agx(ws, params):
+    to_inset, from_inset = _agx_matrices(params.agx_inset, params.agx_outset, params.output_space)
+    rgb = apply_matrix(ws, to_inset)
+    oog = _oog_pct(rgb)
+    lo, hi = params.agx_min_ev, params.white_ev
+    x = (np.log2(np.maximum(rgb, 1e-10) / SCENE_GREY) - lo) / (hi - lo)
+    x = np.clip(x, 0.0, 1.0)
+    x0 = -lo / (hi - lo)
+    shape = (params.agx_slope, params.agx_toe_power, params.agx_shoulder_power)
+    y0, y_lo, y_hi = agx_curve_coeffs(x0, params.mid_grey_out ** (1.0 / DISPLAY_GAMMA), *shape)
+    y = (agx_sigmoid(x, x0, y0, *shape) - y_lo) / (y_hi - y_lo)
+    lin = fit_to_gamut(
+        apply_matrix(y.astype(np.float32) ** DISPLAY_GAMMA, from_inset),
+        params.output_space,
+        params.gamut_threshold,
+    )
+    return srgb_oetf(np.clip(lin, 0.0, 1.0)).astype(np.float32), {"out_of_gamut_pct": oog}
+
+
+ACES_VIEWS = {
+    "srgb": ("sRGB - Display", "ACES 2.0 - SDR 100 nits (Rec.709)"),
+    "display-p3": ("Display P3 - Display", "ACES 2.0 - SDR 100 nits (P3 D65)"),
+}
+
+
+@cache
+def _aces_processor(output_space: str):
+    try:
+        import PyOpenColorIO as ocio
+    except ImportError as e:
+        raise RuntimeError("aces2 needs OpenColorIO: uv sync --extra study") from e
+    cfg = ocio.Config.CreateFromBuiltinConfig("ocio://studio-config-latest")
+    display, view = ACES_VIEWS[output_space]
+    proc = cfg.getProcessor("ACEScg", display, view, ocio.TRANSFORM_DIR_FORWARD)
+    return proc.getDefaultCPUProcessor()
+
+
+def _aces2(ws, params):
+    out = np.ascontiguousarray(ws, dtype=np.float32).copy()
+    _aces_processor(params.output_space).applyRGB(out)
+    return np.clip(out, 0.0, 1.0), {"out_of_gamut_pct": float("nan")}

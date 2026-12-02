@@ -10,8 +10,7 @@ DNG (JPEG XL or lossless JPEG)
   -> camera RGB to XYZ D50 (AsShotNeutral, ForwardMatrix interpolated by CCT, DNG spec)
   -> optional partial white balance (wb_adaptation)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
-  -> output primaries (sRGB or Display P3)
-  -> neutral tone curve, per channel
+  -> display transform (reference, chroma, agx or aces2) into sRGB or Display P3
   -> sRGB transfer function
 ```
 
@@ -30,6 +29,22 @@ same test only finds real point lights and highlights.
 
 GainMap opcodes are accepted only when they are identity, which is the case for every file
 tested so far; anything else raises instead of rendering silently wrong.
+
+## Display transforms
+
+`display_transform` selects how scene light is mapped into the display cube. All of them take
+the same exposed scene-linear ACEScg, so differences come from the transform alone.
+
+| Name | What it does |
+|---|---|
+| `reference` | neutral hyperbolic curve per channel in the output primaries; bright saturated colours skew in hue (orange turns yellow, green turns cyan) |
+| `chroma` | the same curve on a norm of the pixel with RGB ratios kept; purity rolls off towards white near display white; hue is kept |
+| `agx` | per-channel sigmoid in log2 between a desaturating and a resaturating primaries matrix |
+| `aces2` | ACES 2 output transform through OpenColorIO (`uv sync --extra study`), as an external reference |
+
+`chroma` and `agx` bring out-of-gamut colours in smoothly: channel ratios to luminance below
+`gamut_threshold` approach zero asymptotically instead of clipping, which would leave a visible
+edge where a channel crosses zero.
 
 ## Setup
 
@@ -96,6 +111,15 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `toe` | 0.01 | 0..0.1 | shadow compression |
 | `mid_grey_out` | 0.18 | 0.05..0.4 | display-linear value of scene mid grey |
 | `white_ev` | 6.5 | 2..12 | stops above mid grey that reach display white |
+| `display_transform` | reference | reference, chroma, agx, aces2 | display transform |
+| `gamut_threshold` | 0.2 | 0..0.5 | channel ratio below which chroma and agx compress colours into gamut |
+| `chroma_path_strength` | 1 | 0..1 | chroma: purity removed at display white |
+| `chroma_path_power` | 3 | 1..8 | chroma: how late the roll-off to white starts |
+| `agx_inset` | 0.2 | 0..0.6 | agx: channel mixing before the curve |
+| `agx_outset` | 0.15 | 0..0.6 | agx: purity restored after the curve |
+| `agx_min_ev` | -10 | -16..-4 | agx: stops below mid grey mapped to black (white is `white_ev`) |
+| `agx_slope` | 2.3 | 1..4 | agx: sigmoid slope at mid grey |
+| `agx_toe_power`, `agx_shoulder_power` | 1.5 | 0.5..4 | agx: toe and shoulder sharpness |
 | `output_space` | srgb | srgb, display-p3 | output primaries (P3 files are written untagged for now) |
 
 ## Tests
