@@ -63,7 +63,8 @@ def test_orientation_6_rotates_clockwise():
 def test_render_synthetic_grey_is_neutral(tmp_path):
     neutral = np.array([497 / 1024, 1.0, 552 / 1024])
     grey = np.broadcast_to(neutral * 0.18 / 8 * 65535, (4, 4, 3)).round().astype(np.uint16)
-    res = render(read_dng(write_linear_dng(tmp_path / "g.dng", grey, white=65535)), RenderParams())
+    img = read_dng(write_linear_dng(tmp_path / "g.dng", grey, white=65535))
+    res = render(img, RenderParams(auto_exposure=0.0))
     px = res.image[0, 0]
     assert np.ptp(px) < 2e-3  # neutral camera value renders as display grey
     assert px[1] == pytest.approx(0.4614, abs=5e-3)  # 0.18 display-linear in sRGB encoding
@@ -79,12 +80,16 @@ def test_dataset_file(path):
     md = img.metadata
     assert img.raw.shape == (md.height, md.width, 3)
     assert md.compression in (7, 52546)
-    assert np.all(img.raw.max(axis=(0, 1)) <= md.white_level)
+    # 14-bit Expert RAW files (50 and 200 MP) store a few values slightly above WhiteLevel
+    assert np.all(img.raw.max(axis=(0, 1)) <= md.white_level * 1.03)
     preview = read_preview(path)
     assert preview is not None and preview.shape[:2] == img.raw.shape[:2]
+    ref = render(img, RenderParams(auto_exposure=0.0), bin_factor=8)
+    assert np.isfinite(ref.image).all()
+    assert ref.image.min() >= 0.0 and ref.image.max() <= 1.0
+    # at BaselineExposure nothing reaches display white unless the DNG itself is clipped there
+    if ref.stats["raw_clipped_pct"] == 0:
+        assert ref.stats["display_white_pct"] < 0.01
+    # auto exposure may push small light sources to white, never a visible part of the frame
     res = render(img, RenderParams(), bin_factor=8)
-    assert np.isfinite(res.image).all()
-    assert res.image.min() >= 0.0 and res.image.max() <= 1.0
-    # nothing reaches display white unless the DNG itself is clipped there
-    if res.stats["raw_clipped_pct"] == 0:
-        assert res.stats["display_white_pct"] < 0.01
+    assert res.stats["display_white_pct"] < 0.5

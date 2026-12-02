@@ -14,7 +14,27 @@ class Spec:
 
 
 SPECS: dict[str, Spec] = {
-    "exposure_ev": Spec(0.0, -6.0, 6.0, "exposure added on top of the DNG BaselineExposure"),
+    "exposure_ev": Spec(
+        0.0, -6.0, 6.0, "exposure compensation on top of BaselineExposure and auto exposure"
+    ),
+    "auto_exposure": Spec(
+        1.0, 0.0, 1.0, "strength of the automatic exposure (0 = BaselineExposure only)"
+    ),
+    "auto_key": Spec(
+        0.59, 0.05, 2.0, "scene-linear value the auto exposure moves the anchor luminance to"
+    ),
+    "auto_highlight_weight": Spec(
+        0.7, 0.0, 1.0, "anchor weight of the 99th percentile against the log-average luminance"
+    ),
+    "auto_max_boost_ev": Spec(3.0, 0.0, 8.0, "largest brightening the auto exposure may apply"),
+    "auto_max_cut_ev": Spec(3.0, 0.0, 8.0, "largest darkening the auto exposure may apply"),
+    "hot_pixel_sigma": Spec(
+        40.0, 0.0, 200.0, "hot pixel threshold above the background, in noise units (0 = off)"
+    ),
+    "hot_pixel_ratio": Spec(8.0, 2.0, 50.0, "hot pixel threshold as a multiple of the background"),
+    "hot_pixel_min_exposure_s": Spec(
+        1.0, 0.0, 30.0, "hot pixel removal runs only at this exposure time or longer"
+    ),
     "wb_adaptation": Spec(
         1.0, 0.0, 1.0, "how much the white balance neutralizes the scene light (1 = fully)"
     ),
@@ -32,6 +52,14 @@ OUTPUT_SPACES = ("srgb", "display-p3")
 @dataclass(frozen=True)
 class RenderParams:
     exposure_ev: float = SPECS["exposure_ev"].default
+    auto_exposure: float = SPECS["auto_exposure"].default
+    auto_key: float = SPECS["auto_key"].default
+    auto_highlight_weight: float = SPECS["auto_highlight_weight"].default
+    auto_max_boost_ev: float = SPECS["auto_max_boost_ev"].default
+    auto_max_cut_ev: float = SPECS["auto_max_cut_ev"].default
+    hot_pixel_sigma: float = SPECS["hot_pixel_sigma"].default
+    hot_pixel_ratio: float = SPECS["hot_pixel_ratio"].default
+    hot_pixel_min_exposure_s: float = SPECS["hot_pixel_min_exposure_s"].default
     wb_adaptation: float = SPECS["wb_adaptation"].default
     contrast: float = SPECS["contrast"].default
     toe: float = SPECS["toe"].default

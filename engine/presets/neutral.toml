@@ -1,8 +1,20 @@
-# Reference render: neutral tone curve, full white balance, sRGB output.
+# Reference render: automatic exposure, neutral tone curve, full white balance, sRGB output.
 
 [scene]
 exposure_ev = 0.0
 wb_adaptation = 1.0
+
+[auto_exposure]
+auto_exposure = 1.0
+auto_key = 0.59
+auto_highlight_weight = 0.7
+auto_max_boost_ev = 3.0
+auto_max_cut_ev = 3.0
+
+[cleanup]
+hot_pixel_sigma = 40.0
+hot_pixel_ratio = 8.0
+hot_pixel_min_exposure_s = 1.0
 
 [tone]
 contrast = 1.2

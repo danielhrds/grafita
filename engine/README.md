@@ -6,15 +6,28 @@ and Expert RAW) and renders them through a reference pipeline.
 ```
 DNG (JPEG XL or lossless JPEG)
   -> normalize (black/white level, ActiveArea, DefaultCrop)
+  -> hot pixel repair (exposures of 1 s or longer)
   -> camera RGB to XYZ D50 (AsShotNeutral, ForwardMatrix interpolated by CCT, DNG spec)
   -> optional partial white balance (wb_adaptation)
-  -> ACEScg working space, BaselineExposure + exposure_ev
+  -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
   -> output primaries (sRGB or Display P3)
   -> neutral tone curve, per channel
   -> sRGB transfer function
 ```
 
 The ProfileGainTableMap in Expert RAW files (Samsung's tone mapping) is ignored on purpose.
+Exposure is therefore set by the engine: the anchor luminance, a log2 blend of the 99th
+percentile and the log-average of scene luminance, is moved to `auto_key`, within
+`auto_max_boost_ev` / `auto_max_cut_ev`. The defaults were fitted to the exposure of the
+embedded Samsung JPEGs over the test set (residual spread about 0.6 EV, very dark scenes
+excluded); the limits keep those scenes dark instead of lifting them to daylight.
+
+Long exposures can show hot photosites. Because LinearRaw data is already demosaiced and
+sharpened, each one is a 2-3 pixel spot with a dark ring; spots far above both the local
+background and the noise, and isolated from anything bright around them, are replaced by the
+local background. Below `hot_pixel_min_exposure_s` the step is skipped: in short exposures the
+same test only finds real point lights and highlights.
+
 GainMap opcodes are accepted only when they are identity, which is the case for every file
 tested so far; anything else raises instead of rendering silently wrong.
 
@@ -69,7 +82,15 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 
 | Parameter | Default | Range | Meaning |
 |---|---|---|---|
-| `exposure_ev` | 0 | -6..6 | exposure on top of BaselineExposure |
+| `exposure_ev` | 0 | -6..6 | exposure compensation on top of BaselineExposure and auto exposure |
+| `auto_exposure` | 1 | 0..1 | strength of the automatic exposure (0 = BaselineExposure only) |
+| `auto_key` | 0.59 | 0.05..2 | scene-linear value the anchor luminance is moved to |
+| `auto_highlight_weight` | 0.7 | 0..1 | weight of the 99th percentile against the log-average |
+| `auto_max_boost_ev` | 3 | 0..8 | largest brightening applied by auto exposure |
+| `auto_max_cut_ev` | 3 | 0..8 | largest darkening applied by auto exposure |
+| `hot_pixel_sigma` | 40 | 0..200 | hot pixel threshold above background, in noise units (0 = off) |
+| `hot_pixel_ratio` | 8 | 2..50 | hot pixel threshold as a multiple of the background |
+| `hot_pixel_min_exposure_s` | 1 | 0..30 | shortest exposure where hot pixels are repaired |
 | `wb_adaptation` | 1 | 0..1 | 1 neutralizes the scene light, 0 keeps it as recorded |
 | `contrast` | 1.2 | 0.8..2 | tone curve power |
 | `toe` | 0.01 | 0..0.1 | shadow compression |

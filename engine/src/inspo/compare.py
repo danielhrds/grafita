@@ -9,7 +9,7 @@ import colour
 import numpy as np
 
 from .color.spaces import srgb_eotf, srgb_oetf
-from .render.reference import bin_pixels
+from .render.pixels import bin_pixels
 
 SAMSUNG_SPACE = "Display P3"
 _SPACE_NAMES = {"srgb": "sRGB", "display-p3": "Display P3"}
