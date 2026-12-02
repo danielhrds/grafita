@@ -50,6 +50,30 @@ SPECS: dict[str, Spec] = {
     "chroma_path_power": Spec(
         3.0, 1.0, 8.0, "chroma: how late the roll-off to white starts (higher = later)"
     ),
+    "hue_sat_red": Spec(1.0, 0.0, 2.0, "chroma: purity gain around red (1 = unchanged)"),
+    "hue_sat_yellow": Spec(1.0, 0.0, 2.0, "chroma: purity gain around yellow (1 = unchanged)"),
+    "hue_sat_green": Spec(1.0, 0.0, 2.0, "chroma: purity gain around green (1 = unchanged)"),
+    "hue_sat_cyan": Spec(1.0, 0.0, 2.0, "chroma: purity gain around cyan (1 = unchanged)"),
+    "hue_sat_blue": Spec(1.0, 0.0, 2.0, "chroma: purity gain around blue (1 = unchanged)"),
+    "hue_sat_magenta": Spec(1.0, 0.0, 2.0, "chroma: purity gain around magenta (1 = unchanged)"),
+    "hue_light_red": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated reds (0 = unchanged)"
+    ),
+    "hue_light_yellow": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated yellows (0 = unchanged)"
+    ),
+    "hue_light_green": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated greens (0 = unchanged)"
+    ),
+    "hue_light_cyan": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated cyans (0 = unchanged)"
+    ),
+    "hue_light_blue": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated blues (0 = unchanged)"
+    ),
+    "hue_light_magenta": Spec(
+        0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated magentas (0 = unchanged)"
+    ),
     "gamut_threshold": Spec(
         0.2, 0.0, 0.5, "chroma, agx: channel ratio below which colours are compressed into gamut"
     ),
@@ -61,6 +85,7 @@ SPECS: dict[str, Spec] = {
     "agx_shoulder_power": Spec(1.5, 0.5, 4.0, "agx: shoulder sharpness"),
 }
 
+HUES = ("red", "yellow", "green", "cyan", "blue", "magenta")
 DISPLAY_TRANSFORMS = ("reference", "chroma", "agx", "aces2")
 
 OUTPUT_SPACES = ("srgb", "display-p3")
@@ -85,6 +110,18 @@ class RenderParams:
     chroma_path_strength: float = SPECS["chroma_path_strength"].default
     chroma_path_power: float = SPECS["chroma_path_power"].default
     gamut_threshold: float = SPECS["gamut_threshold"].default
+    hue_sat_red: float = SPECS["hue_sat_red"].default
+    hue_sat_yellow: float = SPECS["hue_sat_yellow"].default
+    hue_sat_green: float = SPECS["hue_sat_green"].default
+    hue_sat_cyan: float = SPECS["hue_sat_cyan"].default
+    hue_sat_blue: float = SPECS["hue_sat_blue"].default
+    hue_sat_magenta: float = SPECS["hue_sat_magenta"].default
+    hue_light_red: float = SPECS["hue_light_red"].default
+    hue_light_yellow: float = SPECS["hue_light_yellow"].default
+    hue_light_green: float = SPECS["hue_light_green"].default
+    hue_light_cyan: float = SPECS["hue_light_cyan"].default
+    hue_light_blue: float = SPECS["hue_light_blue"].default
+    hue_light_magenta: float = SPECS["hue_light_magenta"].default
     agx_inset: float = SPECS["agx_inset"].default
     agx_outset: float = SPECS["agx_outset"].default
     agx_min_ev: float = SPECS["agx_min_ev"].default

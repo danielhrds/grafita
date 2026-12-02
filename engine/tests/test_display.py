@@ -78,3 +78,40 @@ def test_chroma_skews_hue_less_than_per_channel_curve():
 def test_rejects_unknown_transform():
     with pytest.raises(ValueError):
         RenderParams(display_transform="filmic")
+
+
+def test_hue_weights_partition_and_anchor():
+    from inspo.render.display import hue_weights
+
+    rng = np.random.default_rng(1)
+    ratio = rng.uniform(0.0, 2.0, (64, 3)).astype(np.float32)
+    w, sat = hue_weights(ratio)
+    assert np.allclose(w.sum(-1), 1.0, atol=1e-5)
+    assert ((sat >= 0) & (sat <= 1)).all()
+    w, _ = hue_weights(np.array([[1.8, 0.6, 0.6]], np.float32))
+    assert w[0, 0] == pytest.approx(1.0)
+
+
+def test_hue_adjustments_leave_neutrals_alone():
+    kw = {"hue_sat_red": 1.5, "hue_light_green": 0.5, "hue_sat_blue": 0.5}
+    a, _ = _run("chroma", GREY)
+    b, _ = _run("chroma", GREY, **kw)
+    assert np.abs(a - b).max() < 1e-5
+
+
+def test_hue_saturation_gain_raises_purity_of_its_hue_only():
+    red = np.array([[[0.3, 0.12, 0.1], [0.12, 0.1, 0.3]]]) * 0.6
+    base, _ = _run("chroma", red)
+    more, _ = _run("chroma", red, hue_sat_red=1.5)
+    assert np.ptp(more[0, 0]) > np.ptp(base[0, 0]) + 0.02
+    assert np.abs(more[0, 1] - base[0, 1]).max() < 1e-4
+
+
+def test_out_of_gamut_red_keeps_its_hue():
+    """A red beyond the output gamut (negative green and blue) is desaturated towards neutral,
+    not bent towards orange by lifting the negative channel alone."""
+    deep = np.array([2.0, -0.3, 0.0]) * 0.18
+    inside = 0.4 * deep + 0.6 * deep.mean()  # mixed with grey: same hue line, in gamut
+    out, _ = _run("chroma", np.stack([deep, inside])[None], chroma_path_strength=0.0)
+    h = _oklab_hue(out[0])
+    assert abs(h[0] - h[1]) < 2.0

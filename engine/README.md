@@ -42,9 +42,19 @@ the same exposed scene-linear ACEScg, so differences come from the transform alo
 | `agx` | per-channel sigmoid in log2 between a desaturating and a resaturating primaries matrix |
 | `aces2` | ACES 2 output transform through OpenColorIO (`uv sync --extra study`), as an external reference |
 
-`chroma` and `agx` bring out-of-gamut colours in smoothly: channel ratios to luminance below
+`chroma` and `agx` bring out-of-gamut colours in smoothly: channel ratios below
 `gamut_threshold` approach zero asymptotically instead of clipping, which would leave a visible
-edge where a channel crosses zero.
+edge where a channel crosses zero. `chroma` does it by moving all three channels towards neutral
+together, which keeps the hue (lifting only the negative channel turns a deep red orange).
+
+`chroma` also has per-hue adjustments at six anchors (red, yellow, green, cyan, blue, magenta):
+`hue_sat_*` scales purity and `hue_light_*` shifts the tone of saturated colours in EV. Anchor
+weights are raised cosines on an RGB opponent hue, so the adjustment varies smoothly between
+anchors and leaves neutrals untouched.
+
+The engine tone curve has the same form as the ACES 2 tonescale; `contrast` 1.152, `toe` 0.038,
+`mid_grey_out` 0.1 and `white_ev` 9.48 reproduce the ACES 2 SDR neutral ramp to within one
+8-bit code value.
 
 ## Setup
 
@@ -115,6 +125,8 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `gamut_threshold` | 0.2 | 0..0.5 | channel ratio below which chroma and agx compress colours into gamut |
 | `chroma_path_strength` | 1 | 0..1 | chroma: purity removed at display white |
 | `chroma_path_power` | 3 | 1..8 | chroma: how late the roll-off to white starts |
+| `hue_sat_<hue>` | 1 | 0..2 | chroma: purity gain around red, yellow, green, cyan, blue or magenta |
+| `hue_light_<hue>` | 0 | -1..1 | chroma: tone shift in EV for saturated colours of that hue |
 | `agx_inset` | 0.2 | 0..0.6 | agx: channel mixing before the curve |
 | `agx_outset` | 0.15 | 0..0.6 | agx: purity restored after the curve |
 | `agx_min_ev` | -10 | -16..-4 | agx: stops below mid grey mapped to black (white is `white_ev`) |

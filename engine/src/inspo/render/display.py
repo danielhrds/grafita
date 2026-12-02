@@ -5,8 +5,9 @@ Each transform is one way of mapping unbounded scene light into a display cube:
 - ``reference``: the neutral hyperbolic curve applied per channel in the output primaries.
   Saturated highlights shift hue and lose purity on their own (channels clip one by one).
 - ``chroma``: the same curve applied to a norm of the pixel, with the pixel's RGB ratios kept;
-  purity is rolled off towards white as brightness approaches display white, and negative
-  ratios (outside the output gamut) are compressed smoothly. Hue stays put.
+  purity is rolled off towards white as brightness approaches display white, and colours
+  outside the output gamut are desaturated towards neutral smoothly. Hue stays put. Optional
+  per-hue purity and tone adjustments at six anchors.
 - ``agx``: per-channel sigmoid in log2 space between two primaries matrices. The first mixes
   the channels (desaturates) so that bright saturated colours travel towards white instead of
   skewing; the second restores part of the purity afterwards.
@@ -22,6 +23,7 @@ import colour
 import numpy as np
 
 from ..color.spaces import OUTPUT_SPACES, srgb_oetf
+from .params import HUES
 from .pixels import apply_matrix
 from .tone import SCENE_GREY, ToneCurve
 
@@ -55,12 +57,50 @@ def _compress_low(r: np.ndarray, threshold: float) -> np.ndarray:
     return np.where(r < threshold, threshold - d / (1.0 + d / threshold), r)
 
 
+def hue_weights(ratio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-pixel weights of the six hue anchors (red, yellow, green, cyan, blue, magenta at
+    0, 60, ..., 300 degrees of an RGB opponent hue) and a 0..1 saturation weight. Weights are
+    raised cosines 120 degrees wide, so they sum to 1 and vary smoothly with hue."""
+    r, g, b = ratio[..., 0], ratio[..., 1], ratio[..., 2]
+    a = r - 0.5 * (g + b)
+    c = (np.sqrt(3.0) / 2.0) * (g - b)
+    hue = np.arctan2(c, a)
+    k = np.arange(6) * (np.pi / 3.0)
+    d = np.angle(np.exp(1j * (hue[..., None] - k)))
+    w = np.where(np.abs(d) < np.pi / 3.0, np.cos(d * 1.5) ** 2, 0.0)
+    sat = np.hypot(a, c) / np.maximum(ratio.mean(axis=-1), 1e-6)
+    return w.astype(np.float32), np.clip(sat, 0.0, 1.0).astype(np.float32)
+
+
+def _hue_params(params) -> tuple[np.ndarray, np.ndarray]:
+    sat = np.array([getattr(params, f"hue_sat_{h}") for h in HUES], np.float32)
+    light = np.array([getattr(params, f"hue_light_{h}") for h in HUES], np.float32)
+    return sat, light
+
+
+def _desaturate_into_gamut(ratio: np.ndarray, threshold: float) -> np.ndarray:
+    """Moves ratios (neutral = 1) straight towards neutral until the smallest channel is the
+    smoothly compressed version of itself. All channels move together, so the hue is kept;
+    lifting only the negative channel would bend it (a deep red turns orange)."""
+    m = ratio.min(axis=-1, keepdims=True)
+    target = _compress_low(m, threshold)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.where(m < target, (1.0 - target) / (1.0 - m), 1.0)
+    return 1.0 + (ratio - 1.0) * np.nan_to_num(s, nan=1.0)
+
+
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
     norm = np.sqrt(np.mean(np.maximum(rgb, 0.0) ** 2, axis=-1, keepdims=True))
     norm = np.maximum(norm, 1e-10)
-    ratio = _compress_low(rgb / norm, params.gamut_threshold)
+    ratio = _desaturate_into_gamut(rgb / norm, params.gamut_threshold)
+    sat_gain, light_ev = _hue_params(params)
+    if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0):
+        w, sat = hue_weights(ratio)
+        ratio = 1.0 + (ratio - 1.0) * (w @ sat_gain)[..., None]
+        ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
+        norm = norm * np.exp2((w @ light_ev) * sat)[..., None]
     t = _curve(params)(norm)
     # purity falls towards white as the tone approaches display white
     keep = 1.0 - params.chroma_path_strength * t**params.chroma_path_power
