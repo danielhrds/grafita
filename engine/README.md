@@ -52,6 +52,13 @@ together, which keeps the hue (lifting only the negative channel turns a deep re
 weights are raised cosines on an RGB opponent hue, so the adjustment varies smoothly between
 anchors and leaves neutrals untouched.
 
+Bright saturated light: `chroma_norm_luminance` drives the tone by luminance instead of the
+RMS of the channels, so a coloured light is as bright as white light of the same luminance.
+Colours that then exceed the display either keep their colour and get darker or, with
+`chroma_highlight_white`, keep their brightness and turn white, which gives coloured lights a
+white core. `chroma_highlight_range` makes that depend on how far the colour overshoots: slight
+excess stays coloured, strong excess turns white.
+
 The engine tone curve has the same form as the ACES 2 tonescale; `contrast` 1.152, `toe` 0.038,
 `mid_grey_out` 0.1 and `white_ev` 9.48 reproduce the ACES 2 SDR neutral ramp to within one
 8-bit code value.
@@ -125,6 +132,9 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `gamut_threshold` | 0.2 | 0..0.5 | channel ratio below which chroma and agx compress colours into gamut |
 | `chroma_path_strength` | 1 | 0..1 | chroma: purity removed at display white |
 | `chroma_path_power` | 3 | 1..8 | chroma: how late the roll-off to white starts |
+| `chroma_norm_luminance` | 0 | 0..1 | chroma: tone driven by luminance (1) or by the RMS of the channels (0) |
+| `chroma_highlight_white` | 0 | 0..1 | chroma: colours beyond the display turn white (1) or get darker (0) |
+| `chroma_highlight_range` | 0 | 0..8 | chroma: overshoot at which colours turn fully white (0 = any) |
 | `hue_sat_<hue>` | 1 | 0..2 | chroma: purity gain around red, yellow, green, cyan, blue or magenta |
 | `hue_light_<hue>` | 0 | -1..1 | chroma: tone shift in EV for saturated colours of that hue |
 | `agx_inset` | 0.2 | 0..0.6 | agx: channel mixing before the curve |

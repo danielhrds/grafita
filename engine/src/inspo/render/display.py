@@ -89,12 +89,42 @@ def _desaturate_into_gamut(ratio: np.ndarray, threshold: float) -> np.ndarray:
     return 1.0 + (ratio - 1.0) * np.nan_to_num(s, nan=1.0)
 
 
+def _fit_highlights(
+    out: np.ndarray, output_space: str, white: float, white_range: float = 0.0
+) -> np.ndarray:
+    """Colours with a channel above 1 are either scaled down whole (hue and purity kept, but
+    darker) or pulled towards the grey of equal luminance (brightness kept, purity lost, so
+    the brightest part of a coloured light reads as a white core). `white` blends the two;
+    with `white_range` > 0 the blend grows with the excess, reaching `white` when the largest
+    channel is 1 + `white_range`, so colours just past the display edge stay coloured."""
+    hi = np.maximum(out.max(axis=-1, keepdims=True), 1.0)
+    dark = out / hi
+    if white <= 0.0:
+        return dark
+    y_row = colour.RGB_COLOURSPACES[_OUT_NAMES[output_space]].matrix_RGB_to_XYZ[1]
+    lum = np.minimum(out @ y_row.astype(np.float32), 1.0)[..., None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.where(hi > 1.0, (1.0 - lum) / (hi - lum), 1.0)
+    bright = lum + (out - lum) * np.nan_to_num(np.clip(s, 0.0, 1.0))
+    if white_range > 0.0:
+        white = white * np.clip((hi - 1.0) / white_range, 0.0, 1.0)
+    return dark + (bright - dark) * white
+
+
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
-    norm = np.sqrt(np.mean(np.maximum(rgb, 0.0) ** 2, axis=-1, keepdims=True))
-    norm = np.maximum(norm, 1e-10)
+    pos = np.maximum(rgb, 0.0)
+    norm = np.maximum(np.sqrt(np.mean(pos**2, axis=-1, keepdims=True)), 1e-10)
     ratio = _desaturate_into_gamut(rgb / norm, params.gamut_threshold)
+    w = params.chroma_norm_luminance
+    if w > 0.0:
+        # same pixel, measured by luminance instead: ratios rescaled so neutral stays at 1
+        y_row = colour.RGB_COLOURSPACES[_OUT_NAMES[params.output_space]].matrix_RGB_to_XYZ[1]
+        lum = np.maximum(pos @ y_row.astype(np.float32), 1e-10)[..., None]
+        scale = (lum / norm) ** w
+        norm = norm * scale
+        ratio = ratio / scale
     sat_gain, light_ev = _hue_params(params)
     if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0):
         w, sat = hue_weights(ratio)
@@ -106,7 +136,9 @@ def _chroma(ws, params):
     keep = 1.0 - params.chroma_path_strength * t**params.chroma_path_power
     ratio = 1.0 + (ratio - 1.0) * keep
     out = t * ratio
-    out /= np.maximum(out.max(axis=-1, keepdims=True), 1.0)
+    out = _fit_highlights(
+        out, params.output_space, params.chroma_highlight_white, params.chroma_highlight_range
+    )
     return srgb_oetf(np.clip(out, 0.0, 1.0)).astype(np.float32), {"out_of_gamut_pct": oog}
 
 

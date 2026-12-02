@@ -115,3 +115,39 @@ def test_out_of_gamut_red_keeps_its_hue():
     out, _ = _run("chroma", np.stack([deep, inside])[None], chroma_path_strength=0.0)
     h = _oklab_hue(out[0])
     assert abs(h[0] - h[1]) < 2.0
+
+
+def test_bright_saturated_light_gets_a_white_core():
+    """A strong blue light far beyond display range turns near white when brightness is kept,
+    and stays blue (but darker) when colour is kept."""
+    blue = np.array([[[0.2, 0.2, 3.8]]]) * 0.18 * 2.0**4.8 / 0.95
+    keep_colour, _ = _run("chroma", blue, chroma_norm_luminance=1.0)
+    white_core, _ = _run("chroma", blue, chroma_norm_luminance=1.0, chroma_highlight_white=1.0)
+    assert np.ptp(white_core[0, 0]) < 0.5 * np.ptp(keep_colour[0, 0])
+    assert white_core[0, 0].min() > keep_colour[0, 0].min() + 0.2
+
+
+def test_highlight_range_keeps_slight_excess_coloured():
+    red = np.array([[[1.9, 0.6, 0.6]]]) * 0.18 * 4.0
+    kw = {"chroma_norm_luminance": 1.0, "chroma_highlight_white": 1.0}
+    full, _ = _run("chroma", red, **kw)
+    ranged, _ = _run("chroma", red, chroma_highlight_range=4.0, **kw)
+    assert np.ptp(ranged[0, 0]) > np.ptp(full[0, 0])
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"chroma_norm_luminance": 1.0},
+        {"chroma_highlight_white": 1.0, "chroma_highlight_range": 2.0},
+        {"chroma_norm_luminance": 1.0, "chroma_highlight_white": 1.0},
+    ],
+)
+def test_highlight_options_keep_neutrals_and_range(kw):
+    a, _ = _run("chroma", GREY)
+    b, _ = _run("chroma", GREY, **kw)
+    assert np.abs(a - b).max() < 1e-5
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0.0, 1.0, (32, 32, 3)) ** 4 * 0.18 * 2.0 ** rng.uniform(-6, 9, (32, 32, 1))
+    out, _ = _run("chroma", x, **kw)
+    assert np.isfinite(out).all() and out.min() >= 0.0 and out.max() <= 1.0

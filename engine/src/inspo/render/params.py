@@ -74,6 +74,27 @@ SPECS: dict[str, Spec] = {
     "hue_light_magenta": Spec(
         0.0, -1.0, 1.0, "chroma: tone shift in EV for saturated magentas (0 = unchanged)"
     ),
+    "chroma_norm_luminance": Spec(
+        0.0,
+        0.0,
+        1.0,
+        "chroma: tone driven by luminance (1; saturated lights as bright as "
+        "white of equal luminance) or by the RMS of the channels (0)",
+    ),
+    "chroma_highlight_white": Spec(
+        0.0,
+        0.0,
+        1.0,
+        "chroma: colours too bright for the display keep their brightness and "
+        "turn white (1) or keep their colour and get darker (0)",
+    ),
+    "chroma_highlight_range": Spec(
+        0.0,
+        0.0,
+        8.0,
+        "chroma: how far beyond display range (as a multiple) a colour must be "
+        "to turn fully white; slight excess only darkens (0 = any excess turns white)",
+    ),
     "gamut_threshold": Spec(
         0.2, 0.0, 0.5, "chroma, agx: channel ratio below which colours are compressed into gamut"
     ),
@@ -109,6 +130,9 @@ class RenderParams:
     white_ev: float = SPECS["white_ev"].default
     chroma_path_strength: float = SPECS["chroma_path_strength"].default
     chroma_path_power: float = SPECS["chroma_path_power"].default
+    chroma_norm_luminance: float = SPECS["chroma_norm_luminance"].default
+    chroma_highlight_white: float = SPECS["chroma_highlight_white"].default
+    chroma_highlight_range: float = SPECS["chroma_highlight_range"].default
     gamut_threshold: float = SPECS["gamut_threshold"].default
     hue_sat_red: float = SPECS["hue_sat_red"].default
     hue_sat_yellow: float = SPECS["hue_sat_yellow"].default
