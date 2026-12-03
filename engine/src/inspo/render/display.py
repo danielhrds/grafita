@@ -16,7 +16,8 @@ Each transform is one way of mapping unbounded scene light into a display cube:
   external reference.
 - ``lut``: a 3D table from exposed scene-linear ACEScg to sRGB-encoded output (``lut_file``,
   see ``lut``), for looks measured from another renderer. Light spill, when enabled, runs
-  before the table.
+  before the table; the hue and chroma of very saturated lights can be restored after it
+  (``lights``).
 
 All take the same exposed scene-linear input, so differences come from the transform alone.
 Local highlight compression (``highlights``) runs on that input when enabled; the finishing
@@ -39,6 +40,7 @@ from .finish import finish
 from .glow import light_spill
 from .grain import add_grain
 from .highlights import compress_highlights
+from .lights import restore_light_colour
 from .lut import apply_lut, load_lut
 from .params import HUES
 from .pixels import apply_matrix
@@ -400,5 +402,7 @@ def _lut(ws, params):
     rgb = ws
     if params.glow_tint > 0.0 or params.glow_bloom > 0.0 or params.scene_neutralize > 0.0:
         rgb = light_spill(rgb, _ACESCG_Y, params)
-    out = apply_lut(rgb, load_lut(params.lut_file))
+    lut = load_lut(params.lut_file)
+    out = apply_lut(rgb, lut)
+    out = restore_light_colour(np.clip(out, 0.0, 1.0), rgb, params, lut, _ACESCG_Y)
     return np.clip(out, 0.0, 1.0, out=out), {"out_of_gamut_pct": float("nan")}

@@ -220,6 +220,16 @@ SPECS: dict[str, Spec] = {
     "highlight_detail": Spec(
         0.0, 0.0, 2.0, "highlight compression: extra contrast of detail inside compressed regions"
     ),
+    "light_hue_keep": Spec(
+        0.0, 0.0, 1.0, "lut: hue of very saturated lights turned back to the scene's"
+    ),
+    "light_chroma": Spec(1.0, 0.5, 3.0, "lut: chroma scale of very saturated lights"),
+    "light_red_hue": Spec(
+        0.0, -20.0, 20.0, "lut: turn of saturated reds' target hue, degrees (- towards magenta)"
+    ),
+    "light_lift": Spec(
+        0.0, 0.0, 1.0, "lut: lightness of very saturated lights raised towards a grey's"
+    ),
     "finish_mid_darken": Spec(
         0.0, 0.0, 0.3, "finish: Oklab L taken from the mid tones at the peak (L 0.59)"
     ),
@@ -335,6 +345,10 @@ class RenderParams:
     highlight_compress_radius: float = SPECS["highlight_compress_radius"].default
     highlight_compress_edge: float = SPECS["highlight_compress_edge"].default
     highlight_detail: float = SPECS["highlight_detail"].default
+    light_hue_keep: float = SPECS["light_hue_keep"].default
+    light_chroma: float = SPECS["light_chroma"].default
+    light_red_hue: float = SPECS["light_red_hue"].default
+    light_lift: float = SPECS["light_lift"].default
     finish_mid_darken: float = SPECS["finish_mid_darken"].default
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
     finish_saturation: float = SPECS["finish_saturation"].default

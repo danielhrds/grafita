@@ -106,6 +106,15 @@ above mid grey, which bounds what can be shown: a window has to stay at least as
 surfaces in the same frame (the compression is monotonic in the base), so its view sits in the
 shoulder of the curve and depends on the detail term.
 
+Saturated lights (`lights.py`), right after the 3D table, off by default. The film table turns a
+blue LED towards cyan and a red one towards orange, and keeps 33-62 % of the camera's chroma on
+LED-lit rooms. The correction is weighted by the scene's Oklab saturation (C / L, from nothing at
+0.18 to full at 0.40; day scenes stay below 0.18) and by scene lightness (from L 0.15 to 0.25,
+so the sensor floor near black is left alone). `light_hue_keep` turns the output hue back towards
+the scene hue, `light_chroma` scales chroma, `light_lift` raises lightness towards the table's
+grey of the same luminance, and `light_red_hue` turns the target hue of reds (Oklab hue near 20)
+towards magenta, as the phone shows a red LED strip.
+
 Finish (`finish.py`), on the display-encoded output before grain, all in Oklab and off by
 default: `finish_mid_darken` lowers lightness most at L 0.59 and less towards black and white
 (L - d L^2.6 (1 - L)^1.8, scaled to peak at d), keeping a/b so darker colours read denser;
@@ -234,6 +243,10 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `highlight_compress_ev` | 2 | 0..6 | level (EV above mid grey) where it starts |
 | `highlight_headroom_ev` | 1.5 | 0.25..4 | how far above the start bright regions may stay |
 | `highlight_detail` | 0 | 0..2 | extra contrast of detail inside compressed regions |
+| `light_hue_keep` | 0 | 0..1 | lut: saturated lights keep the scene hue (1) or the table's (0) |
+| `light_chroma` | 1 | 0.5..3 | lut: chroma scale of saturated lights |
+| `light_red_hue` | 0 | -20..20 | lut: turn of saturated reds' target hue, degrees (- towards magenta) |
+| `light_lift` | 0 | 0..1 | lut: lightness of saturated lights raised towards a grey's |
 | `highlight_compress_radius` | 0.03 | 0.005..0.2 | region size, fraction of the long side |
 | `highlight_compress_edge` | 0.5 | 0.05..3 | step (EV) treated as an edge rather than detail |
 | `finish_mid_darken` | 0 | 0..0.3 | Oklab L taken from the mid tones at the peak (L 0.59) |
