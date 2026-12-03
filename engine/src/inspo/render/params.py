@@ -224,8 +224,17 @@ SPECS: dict[str, Spec] = {
         0.0, 0.0, 1.0, "lut: hue of very saturated lights turned back to the scene's"
     ),
     "light_chroma": Spec(1.0, 0.5, 3.0, "lut: chroma scale of very saturated lights"),
+    "light_hue_area": Spec(
+        0.0,
+        0.0,
+        1.0,
+        "lut: saturated lights take the hue of the light around them (1) or their own",
+    ),
     "light_red_hue": Spec(
         0.0, -20.0, 20.0, "lut: turn of saturated reds' target hue, degrees (- towards magenta)"
+    ),
+    "light_floor": Spec(
+        0.0, 0.0, 1.0, "lut: saturated lights keep at least this share of the scene's saturation"
     ),
     "light_lift": Spec(
         0.0, 0.0, 1.0, "lut: lightness of very saturated lights raised towards a grey's"
@@ -347,8 +356,10 @@ class RenderParams:
     highlight_detail: float = SPECS["highlight_detail"].default
     light_hue_keep: float = SPECS["light_hue_keep"].default
     light_chroma: float = SPECS["light_chroma"].default
+    light_hue_area: float = SPECS["light_hue_area"].default
     light_red_hue: float = SPECS["light_red_hue"].default
     light_lift: float = SPECS["light_lift"].default
+    light_floor: float = SPECS["light_floor"].default
     finish_mid_darken: float = SPECS["finish_mid_darken"].default
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
     finish_saturation: float = SPECS["finish_saturation"].default

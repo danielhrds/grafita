@@ -80,3 +80,29 @@ def test_lift_raises_lightness_towards_grey():
     before = _hue_chroma(_run(ws, out, ON))[2]
     after = _hue_chroma(_run(ws, out, RenderParams(**{**ON.__dict__, "light_lift": 1.0})))[2]
     assert after > before + 0.05
+
+
+def test_floor_gives_washed_out_light_its_colour_back_in_gamut():
+    ws = _scene([0.90, 0.05, 0.10])
+    out = np.array([[[0.95, 0.90, 0.88]]], np.float32)  # film shoulder: almost white
+    res = _run(ws, out, RenderParams(light_hue_keep=1.0, light_floor=0.8))
+    h0, c0, _ = _hue_chroma(out)
+    h1, c1, _ = _hue_chroma(res)
+    scene_hue = np.degrees(np.arctan2(*scene_oklab(ws, "srgb")[0, 0, [2, 1]]))
+    assert c1 > 3.0 * c0
+    assert abs(h1 - scene_hue) < 0.5 * abs(h0 - scene_hue)
+    assert res.min() >= 0.0 and res.max() <= 1.0
+
+
+def test_area_hue_follows_the_light_around():
+    ws = np.repeat(np.repeat(_scene([0.60, 0.02, 0.04]), 256, 0), 256, 1)
+    ws[30:34, 30:34] = _scene([0.60, 0.12, 0.04])[0, 0]  # orange speck inside red light
+    out = np.full_like(ws, 0.5)
+    out[..., 0] = 0.8
+    p = RenderParams(light_hue_keep=1.0)
+    speck = _hue_chroma(_run(ws, out, p)[32:33, 32:33])[0]
+    wall = _hue_chroma(_run(ws, out, p)[200:201, 200:201])[0]
+    area = _hue_chroma(
+        _run(ws, out, RenderParams(light_hue_keep=1.0, light_hue_area=1.0))[32:33, 32:33]
+    )[0]
+    assert abs(area - wall) < 0.5 * abs(speck - wall)

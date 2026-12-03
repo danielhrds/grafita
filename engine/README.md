@@ -100,8 +100,9 @@ edges such as a window frame and leaves no halo). Only the base is compressed, a
 `highlight_compress_ev` (EV above mid grey) and to at most `highlight_headroom_ev` above it
 (tanh); `highlight_detail` raises the contrast of detail where the base was squeezed, to see
 through the veil that lens flare lays over a window view. Pixels near the frame's per-channel
-maximum are moved towards neutral where compressed, so two clipped channels and a third just
-short do not come out as a yellow patch. The 3D film table reaches its paper white about 3-4 EV
+maximum (the second largest channel, so a coloured light clipped in one channel keeps its colour)
+are moved towards neutral where compressed, so two clipped channels and a third just short do
+not come out as a yellow patch. The 3D film table reaches its paper white about 3-4 EV
 above mid grey, which bounds what can be shown: a window has to stay at least as bright as sunlit
 surfaces in the same frame (the compression is monotonic in the base), so its view sits in the
 shoulder of the curve and depends on the detail term.
@@ -113,7 +114,11 @@ LED-lit rooms. The correction is weighted by the scene's Oklab saturation (C / L
 so the sensor floor near black is left alone). `light_hue_keep` turns the output hue back towards
 the scene hue, `light_chroma` scales chroma, `light_lift` raises lightness towards the table's
 grey of the same luminance, and `light_red_hue` turns the target hue of reds (Oklab hue near 20)
-towards magenta, as the phone shows a red LED strip.
+towards magenta, as the phone shows a red LED strip. `light_hue_area` takes the target hue from
+the light's colour around the pixel instead of the pixel's own (near a strip the scene turns
+orange in blocks), and `light_floor` keeps at least that share of the scene's saturation where
+the film's shoulder washes bright light out to white. Colours pushed out of gamut are moved
+towards a grey of L 0.5 at constant hue.
 
 Finish (`finish.py`), on the display-encoded output before grain, all in Oklab and off by
 default: `finish_mid_darken` lowers lightness most at L 0.59 and less towards black and white
@@ -245,6 +250,8 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `highlight_detail` | 0 | 0..2 | extra contrast of detail inside compressed regions |
 | `light_hue_keep` | 0 | 0..1 | lut: saturated lights keep the scene hue (1) or the table's (0) |
 | `light_chroma` | 1 | 0.5..3 | lut: chroma scale of saturated lights |
+| `light_hue_area` | 0 | 0..1 | lut: saturated lights take the hue of the light around them (1) or their own |
+| `light_floor` | 0 | 0..1 | lut: saturated lights keep at least this share of the scene's saturation |
 | `light_red_hue` | 0 | -20..20 | lut: turn of saturated reds' target hue, degrees (- towards magenta) |
 | `light_lift` | 0 | 0..1 | lut: lightness of saturated lights raised towards a grey's |
 | `highlight_compress_radius` | 0.03 | 0.005..0.2 | region size, fraction of the long side |
