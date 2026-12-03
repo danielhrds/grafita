@@ -202,6 +202,15 @@ def shadow_lift(norm: np.ndarray, curve: ToneCurve, params) -> np.ndarray:
     return np.exp2(lift / (1.0 + (norm / pivot) ** 2)).astype(np.float32)
 
 
+def vibrance(ratio: np.ndarray, amount: float) -> np.ndarray:
+    """Purity gain 1 + amount * (1 - s)^2 for saturation weight s: faint colour casts gain
+    the most, saturated colours almost nothing. The new purity s * gain keeps increasing with
+    s for amounts below 3, so the order of saturations is kept."""
+    _, sat = hue_weights(ratio)
+    gain = 1.0 + np.float32(amount) * (1.0 - sat) ** 2
+    return 1.0 + (ratio - 1.0) * gain[..., None]
+
+
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
@@ -218,6 +227,9 @@ def _chroma(ws, params):
         ratio = ratio / scale
     if params.chroma_saturation != 1.0:
         ratio = 1.0 + (ratio - 1.0) * params.chroma_saturation
+        ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
+    if params.chroma_vibrance > 0.0:
+        ratio = vibrance(ratio, params.chroma_vibrance)
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
     sat_gain, light_ev, shift = _hue_params(params)
     if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0) or np.any(shift != 0.0):

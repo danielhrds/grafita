@@ -52,6 +52,8 @@ together, which keeps the hue (lifting only the negative channel turns a deep re
 `hue_shift_*` rotates the hue about the neutral axis. Anchor weights are raised cosines on an
 RGB opponent hue, so the adjustment varies smoothly between anchors and leaves neutrals
 untouched. `chroma_saturation` scales the purity of every colour before the curve.
+`chroma_vibrance` scales it by 1 + v(1 - s)^2 for saturation weight s, so faint casts (a
+lamp tinting a wall, headlights on the road) gain the most and saturated lights almost nothing.
 
 Print-like controls: `display_white` puts the brightest white below display white, as the
 paper white of a print does, and the `shadow_tint_*` / `highlight_tint_*` pairs add a fixed
@@ -153,6 +155,7 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `hue_light_<hue>` | 0 | -1..1 | chroma: tone shift in EV for saturated colours of that hue |
 | `hue_shift_<hue>` | 0 | -30..30 | chroma: hue rotation in degrees around that hue (+ towards the next hue: red to yellow, ...) |
 | `chroma_saturation` | 1 | 0..2 | chroma: purity gain for all colours |
+| `chroma_vibrance` | 0 | 0..2 | chroma: purity gain for faint colours, fading to none for saturated ones |
 | `display_white` | 1 | 0.5..1 | chroma: display-linear level of the brightest white (paper white) |
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |

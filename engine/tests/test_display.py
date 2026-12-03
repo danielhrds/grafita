@@ -231,3 +231,33 @@ def test_shadow_lift_ramp_stays_monotonic_at_max_lift():
     g = np.sort(ramp[0, :, 1])
     vals = out[0, np.argsort(ramp[0, :, 1]), 1]
     assert np.all(np.diff(vals) >= -1e-6) and g.size == vals.size
+
+
+def test_vibrance_lifts_faint_colours_more_than_saturated_ones():
+    from inspo.render.display import hue_weights, vibrance
+
+    ratio = np.array([[[1.06, 1.0, 0.94], [2.2, 0.5, 0.3]]], np.float32)
+    ratio = ratio / np.sqrt(np.mean(ratio**2, axis=-1, keepdims=True))
+    _, before = hue_weights(ratio)
+    _, after = hue_weights(vibrance(ratio, 1.0))
+    gain = after / before
+    assert gain[0, 0] > 1.6
+    assert gain[0, 1] < 1.1
+
+
+def test_vibrance_keeps_neutral_and_saturation_order():
+    from inspo.render.display import hue_weights, vibrance
+
+    s = np.linspace(0.0, 0.6, 50, dtype=np.float32)
+    ratio = np.stack([1.0 + s, 1.0 - 0.5 * s, 1.0 - 0.5 * s], -1)[None]
+    _, after = hue_weights(vibrance(ratio, 2.0))
+    assert np.all(np.diff(after[0]) > 0)
+    np.testing.assert_allclose(vibrance(np.ones((1, 1, 3), np.float32), 2.0), 1.0)
+
+
+def test_vibrance_zero_is_identity():
+    rng = np.random.default_rng(9)
+    ws = (0.18 * 2.0 ** rng.uniform(-3, 2, (16, 16, 3))).astype(np.float32)
+    a, _ = _run("chroma", ws)
+    b, _ = _run("chroma", ws, chroma_vibrance=0.0)
+    np.testing.assert_array_equal(a, b)
