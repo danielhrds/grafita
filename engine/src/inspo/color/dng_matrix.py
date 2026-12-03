@@ -107,16 +107,35 @@ def camera_to_xyz(md, neutral: np.ndarray | None = None, max_iter: int = 50) -> 
     return CameraToXYZ(matrix, xy, cct, duv, w, iterations)
 
 
-def partial_adaptation(white_xy: np.ndarray, amount: float) -> np.ndarray:
-    """XYZ D50 -> XYZ D50 matrix that brings back (1 - amount) of the scene illuminant colour.
+TEMPERATURE_MIRED = 100.0  # wb_temperature = 1 shifts the rendered white by this many mired
+TINT_DUV = 0.02  # wb_tint = 1 shifts the rendered white by this much Duv
+
+
+def shift_white(xy: np.ndarray, temperature: float, tint: float) -> np.ndarray:
+    """Moves a white chromaticity along the Planckian locus (temperature > 0: warmer, by
+    TEMPERATURE_MIRED per unit) and across it (tint > 0: magenta, < 0: green, by TINT_DUV)."""
+    if temperature == 0.0 and tint == 0.0:
+        return np.asarray(xy, dtype=np.float64)
+    cct, duv = xy_to_cct(np.asarray(xy, dtype=np.float64))
+    cct = 1e6 / (1e6 / cct + TEMPERATURE_MIRED * temperature)
+    uv = colour.temperature.CCT_to_uv(np.array([cct, duv - TINT_DUV * tint]), "Robertson 1968")
+    return colour.UCS_uv_to_xy(uv)
+
+
+def partial_adaptation(
+    white_xy: np.ndarray, amount: float, temperature: float = 0.0, tint: float = 0.0
+) -> np.ndarray:
+    """XYZ D50 -> XYZ D50 matrix that brings back (1 - amount) of the scene illuminant colour,
+    then shifts the rendered white by `temperature` and `tint` (see shift_white).
 
     amount = 1 keeps the full white balance (neutral surfaces render neutral); amount = 0 renders
     the light as the camera recorded it. Interpolation happens in xy between D50 and the scene
     white, then a Bradford transform moves D50 to that intermediate white.
     """
-    if amount >= 1.0:
+    if amount >= 1.0 and temperature == 0.0 and tint == 0.0:
         return np.eye(3)
     target = D50_XY + (1.0 - amount) * (np.asarray(white_xy) - D50_XY)
+    target = shift_white(target, temperature, tint)
     m = bradford(D50_XY, target)
     # keep luminance of the white unchanged
     return m / (m @ xy_to_XYZ(D50_XY))[1]

@@ -31,7 +31,10 @@ class RenderResult:
 
 def camera_to_acescg(img: DngImage, params: RenderParams) -> tuple[np.ndarray, CameraToXYZ]:
     cam = camera_to_xyz(img.metadata)
-    m = XYZ_D50_TO_ACESCG @ partial_adaptation(cam.white_xy, params.wb_adaptation) @ cam.matrix
+    wb = partial_adaptation(
+        cam.white_xy, params.wb_adaptation, params.wb_temperature, params.wb_tint
+    )
+    m = XYZ_D50_TO_ACESCG @ wb @ cam.matrix
     return m, cam
 
 

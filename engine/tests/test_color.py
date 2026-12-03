@@ -60,6 +60,26 @@ def test_partial_adaptation():
     np.testing.assert_allclose(half, (white + D50_XY) / 2, atol=1e-6)
 
 
+@pytest.mark.parametrize("temperature, tint", [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)])
+def test_temperature_and_tint_shift_the_rendered_white(temperature, tint):
+    from inspo.color.dng_matrix import TEMPERATURE_MIRED, TINT_DUV
+
+    m = partial_adaptation(D50_XY, 1.0, temperature, tint)
+    white = m @ xy_to_XYZ(D50_XY)
+    assert white[1] == pytest.approx(1.0)
+    cct0, duv0 = xy_to_cct(D50_XY)
+    cct, duv = xy_to_cct(XYZ_to_xy(white))
+    assert 1e6 / cct - 1e6 / cct0 == pytest.approx(TEMPERATURE_MIRED * temperature, abs=0.5)
+    assert duv - duv0 == pytest.approx(-TINT_DUV * tint, abs=2e-4)
+
+
+def test_temperature_and_tint_add_to_partial_adaptation():
+    """With no shift the matrix is the plain partial adaptation."""
+    np.testing.assert_allclose(
+        partial_adaptation(STD_A_XY, 0.3, 0.0, 0.0), partial_adaptation(STD_A_XY, 0.3)
+    )
+
+
 def test_working_space_round_trip_and_white():
     np.testing.assert_allclose(ACESCG_TO_XYZ_D50 @ XYZ_D50_TO_ACESCG, np.eye(3), atol=1e-12)
     d50_in_acescg = XYZ_D50_TO_ACESCG @ xy_to_XYZ(D50_XY)

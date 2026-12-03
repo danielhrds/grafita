@@ -8,7 +8,7 @@ DNG (JPEG XL or lossless JPEG)
   -> normalize (black/white level, ActiveArea, DefaultCrop)
   -> hot pixel repair (exposures of 1 s or longer)
   -> camera RGB to XYZ D50 (AsShotNeutral, ForwardMatrix interpolated by CCT, DNG spec)
-  -> optional partial white balance (wb_adaptation)
+  -> optional partial white balance (wb_adaptation) and white shift (wb_temperature, wb_tint)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
   -> display transform (reference, chroma, agx or aces2) into sRGB or Display P3
   -> sRGB transfer function
@@ -130,6 +130,8 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `hot_pixel_ratio` | 8 | 2..50 | hot pixel threshold as a multiple of the background |
 | `hot_pixel_min_exposure_s` | 1 | 0..30 | shortest exposure where hot pixels are repaired |
 | `wb_adaptation` | 1 | 0..1 | 1 neutralizes the scene light, 0 keeps it as recorded |
+| `wb_temperature` | 0 | -1..1 | rendered white shifted warmer (+) or cooler (-) along the Planckian locus; 1 = 100 mired |
+| `wb_tint` | 0 | -1..1 | rendered white shifted magenta (+) or green (-); 1 = 0.02 Duv |
 | `contrast` | 1.2 | 0.8..2 | tone curve power |
 | `toe` | 0.01 | 0..0.1 | shadow compression |
 | `mid_grey_out` | 0.18 | 0.05..0.4 | display-linear value of scene mid grey |

@@ -38,6 +38,12 @@ SPECS: dict[str, Spec] = {
     "wb_adaptation": Spec(
         1.0, 0.0, 1.0, "how much the white balance neutralizes the scene light (1 = fully)"
     ),
+    "wb_temperature": Spec(
+        0.0, -1.0, 1.0, "rendered white shifted warmer (+) or cooler (-); 1 = 100 mired"
+    ),
+    "wb_tint": Spec(
+        0.0, -1.0, 1.0, "rendered white shifted magenta (+) or green (-); 1 = 0.02 Duv"
+    ),
     "contrast": Spec(1.2, 0.8, 2.0, "power of the tone curve; slope around mid grey"),
     "toe": Spec(0.01, 0.0, 0.1, "shadow compression; larger values deepen the toe"),
     "mid_grey_out": Spec(0.18, 0.05, 0.4, "display-linear value for scene mid grey (0.18)"),
@@ -160,6 +166,8 @@ class RenderParams:
     hot_pixel_ratio: float = SPECS["hot_pixel_ratio"].default
     hot_pixel_min_exposure_s: float = SPECS["hot_pixel_min_exposure_s"].default
     wb_adaptation: float = SPECS["wb_adaptation"].default
+    wb_temperature: float = SPECS["wb_temperature"].default
+    wb_tint: float = SPECS["wb_tint"].default
     contrast: float = SPECS["contrast"].default
     toe: float = SPECS["toe"].default
     mid_grey_out: float = SPECS["mid_grey_out"].default
