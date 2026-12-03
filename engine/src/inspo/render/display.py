@@ -64,13 +64,18 @@ def hue_weights(ratio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     raised cosines 120 degrees wide, so they sum to 1 and vary smoothly with hue."""
     r, g, b = ratio[..., 0], ratio[..., 1], ratio[..., 2]
     a = r - 0.5 * (g + b)
-    c = (np.sqrt(3.0) / 2.0) * (g - b)
-    hue = np.arctan2(c, a)
-    k = np.arange(6) * (np.pi / 3.0)
-    d = np.angle(np.exp(1j * (hue[..., None] - k)))
-    w = np.where(np.abs(d) < np.pi / 3.0, np.cos(d * 1.5) ** 2, 0.0)
+    c = np.float32(np.sqrt(3.0) / 2.0) * (g - b)
+    # only the two anchors either side of the hue are non-zero: cos^2 and sin^2 of the
+    # position between them
+    u = np.mod(np.arctan2(c, a) * np.float32(3.0 / np.pi), np.float32(6.0))
+    i = np.floor(u)
+    near = np.cos((u - i) * np.float32(np.pi / 2.0)) ** 2
+    i = i.astype(np.intp) % 6
+    w = np.zeros(ratio.shape[:-1] + (6,), np.float32)
+    np.put_along_axis(w, i[..., None], near[..., None], axis=-1)
+    np.put_along_axis(w, ((i + 1) % 6)[..., None], (1.0 - near)[..., None], axis=-1)
     sat = np.hypot(a, c) / np.maximum(ratio.mean(axis=-1), 1e-6)
-    return w.astype(np.float32), np.clip(sat, 0.0, 1.0).astype(np.float32)
+    return w, np.clip(sat, 0.0, 1.0).astype(np.float32)
 
 
 def _hue_params(params) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
