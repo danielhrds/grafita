@@ -277,3 +277,13 @@ def test_vibrance_relative_to_cast_keeps_cast_coloured_surfaces():
     _, s_in = hue_weights(ratio[:4, :4] / ratio[20, 20])
     _, s_out = hue_weights(out[:4, :4] / out[20, 20])
     assert np.median(s_out / s_in) > 1.15
+
+
+def test_split_tone_spares_saturated_lights():
+    red = np.zeros((4, 4, 3), np.float32)
+    red[...] = np.array([60.0, 1.0, 0.6], np.float32)
+    warm = {"highlight_tint_b": 4.0, "chroma_highlight_white": 1.0}
+    plain, _ = _run("chroma", red, chroma_highlight_white=1.0)
+    spared, _ = _run("chroma", red, **warm)
+    tinted, _ = _run("chroma", red, split_tone_protect=0.0, **warm)
+    assert np.abs(spared - plain).max() < np.abs(tinted - plain).max()

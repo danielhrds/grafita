@@ -24,6 +24,7 @@ import colour
 import numpy as np
 
 from ..color.spaces import OUTPUT_SPACES, srgb_oetf
+from .glow import light_spill
 from .params import HUES
 from .pixels import apply_matrix
 from .tone import SCENE_GREY, ToneCurve
@@ -130,15 +131,19 @@ def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
     return s * s * (3.0 - 2.0 * s)
 
 
-def split_tone(lin: np.ndarray, output_space: str, shadow, highlight) -> np.ndarray:
+def split_tone(
+    lin: np.ndarray, output_space: str, shadow, highlight, amount: np.ndarray | None = None
+) -> np.ndarray:
     """Adds fixed Oklab (a, b) offsets to shadows and highlights of display-linear RGB.
     Shadows are L 0.05..0.6 (fading in from black, out by mid tones), highlights L 0.55..0.85
-    and above. Offsets are in Oklab units x100."""
+    and above. Offsets are in Oklab units x100. amount (0..1 per pixel) scales both."""
     to_lms, from_lms = _oklab_matrices(output_space)
     lab = np.cbrt(np.maximum(lin, 0.0) @ to_lms.T) @ _OKLAB_M2.T.astype(np.float32)
     lum = lab[..., 0]
     w_sh = _smoothstep(0.05, 0.2, lum) * (1.0 - _smoothstep(0.35, 0.6, lum))
     w_hi = _smoothstep(0.55, 0.85, lum)
+    if amount is not None:
+        w_sh, w_hi = w_sh * amount, w_hi * amount
     for i in (0, 1):
         lab[..., 1 + i] += (shadow[i] * w_sh + highlight[i] * w_hi) / 100.0
     lms = (lab @ np.linalg.inv(_OKLAB_M2).T.astype(np.float32)) ** 3
@@ -230,6 +235,9 @@ def vibrance(ratio: np.ndarray, amount: float, cast_weight: float = 0.0) -> np.n
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
+    if params.glow_tint > 0.0 or params.glow_bloom > 0.0:
+        y_row = colour.RGB_COLOURSPACES[_OUT_NAMES[params.output_space]].matrix_RGB_to_XYZ[1]
+        rgb = light_spill(rgb, y_row, params)
     pos = np.maximum(rgb, 0.0)
     norm = np.maximum(np.sqrt(np.mean(pos**2, axis=-1, keepdims=True)), 1e-10)
     ratio = _desaturate_into_gamut(rgb / norm, params.gamut_threshold)
@@ -255,6 +263,14 @@ def _chroma(ws, params):
         ratio = 1.0 + (ratio - 1.0) * (w @ sat_gain)[..., None]
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
         norm = norm * np.exp2((w @ light_ev) * sat)[..., None]
+    shadow = (params.shadow_tint_a, params.shadow_tint_b)
+    highlight = (params.highlight_tint_a, params.highlight_tint_b)
+    tone_amount = None
+    if (any(shadow) or any(highlight)) and params.split_tone_protect > 0.0:
+        # a coloured light whitened by the curve would take the tint as its own hue (a red
+        # tail light turning orange under warm highlights): tint by how neutral the scene is
+        _, scene_sat = hue_weights(ratio)
+        tone_amount = 1.0 - np.float32(params.split_tone_protect) * scene_sat
     curve = _curve(params)
     if params.shadow_lift_auto > 0.0:
         norm = norm * shadow_lift(norm, curve, params)
@@ -267,10 +283,8 @@ def _chroma(ws, params):
         out, params.output_space, params.chroma_highlight_white, params.chroma_highlight_range
     )
     out = out * params.display_white
-    shadow = (params.shadow_tint_a, params.shadow_tint_b)
-    highlight = (params.highlight_tint_a, params.highlight_tint_b)
     if any(shadow) or any(highlight):
-        out = split_tone(out, params.output_space, shadow, highlight)
+        out = split_tone(out, params.output_space, shadow, highlight, tone_amount)
     return srgb_oetf(np.clip(out, 0.0, 1.0)).astype(np.float32), {"out_of_gamut_pct": oog}
 
 

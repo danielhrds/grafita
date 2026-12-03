@@ -110,6 +110,26 @@ SPECS: dict[str, Spec] = {
     "chroma_vibrance_cast": Spec(
         1.0, 0.0, 1.0, "chroma: vibrance measured from the scene cast (1) or from neutral (0)"
     ),
+    "glow_tint": Spec(
+        0.0,
+        0.0,
+        2.0,
+        "chroma: colour of bright lights carried onto the surfaces around them "
+        "(1 = their colour relative to the scene, 2 = that difference doubled)",
+    ),
+    "glow_bloom": Spec(0.0, 0.0, 0.5, "chroma: light of bright sources added around them (glare)"),
+    "glow_radius": Spec(
+        0.04, 0.005, 0.2, "chroma: spread of the light spill, fraction of the frame diagonal"
+    ),
+    "glow_threshold_ev": Spec(
+        2.0, -2.0, 8.0, "chroma: level (EV above mid grey) where pixels start to act as lights"
+    ),
+    "glow_reach_ev": Spec(
+        -3.0,
+        -8.0,
+        0.0,
+        "chroma: spilled light level, EV below the frame's brightest, for half the tint",
+    ),
     "hue_shift_red": Spec(
         0.0, -30.0, 30.0, "chroma: hue rotation in degrees around red (+ towards the next hue)"
     ),
@@ -139,6 +159,13 @@ SPECS: dict[str, Spec] = {
     ),
     "highlight_tint_b": Spec(
         0.0, -5.0, 5.0, "chroma: colour added to highlights, Oklab b x100 (+ yellow, - blue)"
+    ),
+    "split_tone_protect": Spec(
+        1.0,
+        0.0,
+        1.0,
+        "chroma: how much saturated colours are spared the shadow/highlight tints "
+        "(1 = a fully saturated light gets none)",
     ),
     "display_white": Spec(
         1.0, 0.5, 1.0, "chroma: display-linear level of the brightest white (paper white)"
@@ -213,6 +240,11 @@ class RenderParams:
     chroma_saturation: float = SPECS["chroma_saturation"].default
     chroma_vibrance: float = SPECS["chroma_vibrance"].default
     chroma_vibrance_cast: float = SPECS["chroma_vibrance_cast"].default
+    glow_tint: float = SPECS["glow_tint"].default
+    glow_bloom: float = SPECS["glow_bloom"].default
+    glow_radius: float = SPECS["glow_radius"].default
+    glow_threshold_ev: float = SPECS["glow_threshold_ev"].default
+    glow_reach_ev: float = SPECS["glow_reach_ev"].default
     hue_shift_red: float = SPECS["hue_shift_red"].default
     hue_shift_yellow: float = SPECS["hue_shift_yellow"].default
     hue_shift_green: float = SPECS["hue_shift_green"].default
@@ -223,6 +255,7 @@ class RenderParams:
     shadow_tint_b: float = SPECS["shadow_tint_b"].default
     highlight_tint_a: float = SPECS["highlight_tint_a"].default
     highlight_tint_b: float = SPECS["highlight_tint_b"].default
+    split_tone_protect: float = SPECS["split_tone_protect"].default
     display_white: float = SPECS["display_white"].default
     agx_inset: float = SPECS["agx_inset"].default
     agx_outset: float = SPECS["agx_outset"].default

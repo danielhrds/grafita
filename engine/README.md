@@ -62,6 +62,17 @@ Print-like controls: `display_white` puts the brightest white below display whit
 paper white of a print does, and the `shadow_tint_*` / `highlight_tint_*` pairs add a fixed
 Oklab (a, b) offset to shadows and highlights (split toning). Shadows fade in from black and
 out by the mid tones; highlights start above mid grey. Black stays neutral.
+`split_tone_protect` scales both tints by how neutral the pixel is in the scene, so a saturated
+light that the curve whitens (a red tail light) keeps its hue instead of taking the tint.
+
+Light spill (`glow.py`): pixels more than `glow_threshold_ev` above mid grey act as light
+sources; clipped pixels, which highlight reconstruction leaves all one exact colour, are left out
+because they carry no colour. Their light is spread with a long-tailed blur of radius
+`glow_radius` (fraction of the diagonal) on a reduced copy of the frame. `glow_tint` multiplies
+each pixel by the colour of that field relative to the frame's median colour, raised to a power
+that reaches half at `glow_reach_ev` below the frame's brightest field, at constant luminance:
+black stays black, lights are not tinted and only light of a different colour than the scene
+tints what is around it. `glow_bloom` adds the field as light (glare).
 
 Low-key scenes: auto exposure protects the highlights, so a dark room or a night scene can
 leave most of the frame near black. `shadow_lift_auto` measures the 10th percentile of the tone
@@ -163,6 +174,12 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `display_white` | 1 | 0.5..1 | chroma: display-linear level of the brightest white (paper white) |
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
+| `split_tone_protect` | 1 | 0..1 | chroma: how much saturated colours are spared the tints |
+| `glow_tint` | 0 | 0..2 | chroma: light colour carried onto surfaces near bright lights |
+| `glow_bloom` | 0 | 0..0.5 | chroma: light of bright sources added around them (glare) |
+| `glow_radius` | 0.04 | 0.005..0.2 | chroma: spread of the spill, fraction of the frame diagonal |
+| `glow_threshold_ev` | 2 | -2..8 | chroma: level (EV above mid grey) where pixels act as lights |
+| `glow_reach_ev` | -3 | -8..0 | chroma: field level, EV below the brightest, for half the tint |
 | `shadow_lift_auto` | 0 | 0..1 | chroma: strength of the automatic shadow lift for low-key scenes |
 | `shadow_floor_l` | 0.115 | 0.03..0.3 | chroma: Oklab L the 10th percentile is raised to |
 | `shadow_lift_pivot_ev` | -2.5 | -6..0 | chroma: scene level (EV from mid grey) where the lift halves |
