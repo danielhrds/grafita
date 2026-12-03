@@ -73,6 +73,9 @@ each pixel by the colour of that field relative to the frame's median colour, ra
 that reaches half at `glow_reach_ev` below the frame's brightest field, at constant luminance:
 black stays black, lights are not tinted and only light of a different colour than the scene
 tints what is around it. `glow_bloom` adds the field as light (glare).
+`scene_neutralize` divides out the median colour of the lit surfaces away from the lights and
+keeps it near them (the same field, clipped lights included, against `glow_reach_ev`): a street
+lamp colours the ground under it instead of the whole street.
 
 Low-key scenes: auto exposure protects the highlights, so a dark room or a night scene can
 leave most of the frame near black. `shadow_lift_auto` measures the 10th percentile of the tone
@@ -175,6 +178,7 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
 | `split_tone_protect` | 1 | 0..1 | chroma: how much saturated colours are spared the tints |
+| `scene_neutralize` | 0 | 0..1 | chroma: colour of the frame removed away from the lights |
 | `glow_tint` | 0 | 0..2 | chroma: light colour carried onto surfaces near bright lights |
 | `glow_bloom` | 0 | 0..0.5 | chroma: light of bright sources added around them (glare) |
 | `glow_radius` | 0.04 | 0.005..0.2 | chroma: spread of the spill, fraction of the frame diagonal |

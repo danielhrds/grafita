@@ -103,25 +103,50 @@ def scene_colour(rgb: np.ndarray, lum_row: np.ndarray) -> np.ndarray:
     return (c / (c @ lum_row)).astype(np.float32)
 
 
+def surface_colour(rgb: np.ndarray, lum_row: np.ndarray, threshold_ev: float) -> np.ndarray:
+    """Median colour, at unit luminance, of the lit surfaces of the frame: pixels between the
+    darkest quarter (noise, black) and the light sources."""
+    step = max(1, int(np.sqrt(rgb[..., 0].size / 250_000)))
+    px = np.maximum(rgb[::step, ::step].reshape(-1, 3), 0.0)
+    lum = px @ lum_row
+    top = SCENE_GREY * 2.0**threshold_ev
+    ok = (lum > np.percentile(lum, 25)) & (lum < top) & (lum > 1e-6)
+    if ok.sum() < 100:
+        return np.ones(3, np.float32)
+    c = np.maximum(np.median(px[ok] / lum[ok, None], axis=0), 1e-3)
+    return (c / (c @ lum_row)).astype(np.float32)
+
+
+def _reach(fl: np.ndarray, reach_ev: float) -> float:
+    step = max(1, int(np.sqrt(fl.size / 250_000)))
+    return float(np.percentile(fl[::step, ::step], 99)) * 2.0**reach_ev
+
+
 def light_spill(rgb: np.ndarray, lum_row: np.ndarray, params) -> np.ndarray:
-    tint, bloom = params.glow_tint, params.glow_bloom
-    if tint <= 0.0 and bloom <= 0.0:
+    tint, bloom, neutral = params.glow_tint, params.glow_bloom, params.scene_neutralize
+    if tint <= 0.0 and bloom <= 0.0 and neutral <= 0.0:
         return rgb
     lum_row = lum_row.astype(np.float32)
     pos = np.maximum(rgb, 0.0)
     weight, light = source_weight(pos, pos @ lum_row, params.glow_threshold_ev)
-    field = light_field(rgb, weight, params.glow_radius)
     out = rgb
+    if neutral > 0.0:
+        # the colour covering the frame is removed away from the lights and kept near them,
+        # so a lamp colours the ground under it and not the whole street
+        energy = np.maximum(light_field(rgb, light, params.glow_radius) @ lum_row, 1e-10)
+        near = energy / (energy + _reach(energy, params.glow_reach_ev))
+        k = (np.float32(neutral) * (1.0 - near) * (1.0 - light))[..., None]
+        cast = surface_colour(rgb, lum_row, params.glow_threshold_ev) ** k
+        out = out / (cast / np.maximum(cast @ lum_row, 1e-6)[..., None])
+    if tint > 0.0 or bloom > 0.0:
+        field = light_field(out, weight, params.glow_radius)
     if tint > 0.0:
         fl = np.maximum(field @ lum_row, 1e-10)
-        rel = np.maximum(field / fl[..., None] / scene_colour(rgb, lum_row), 1e-3)
-        step = max(1, int(np.sqrt(fl.size / 250_000)))
-        reach = float(np.percentile(fl[::step, ::step], 99)) * 2.0**params.glow_reach_ev
+        rel = np.maximum(field / fl[..., None] / scene_colour(out, lum_row), 1e-3)
         # sources keep their own colour; the tint is for what they light
-        amount = np.float32(tint) * (fl / (fl + reach)) * (1.0 - light)
-        t = rel ** amount[..., None]
-        t = t / np.maximum(t @ lum_row, 1e-6)[..., None]
-        out = out * t
+        amount = np.float32(tint) * (fl / (fl + _reach(fl, params.glow_reach_ev))) * (1.0 - light)
+        tt = rel ** amount[..., None]
+        out = out * (tt / np.maximum(tt @ lum_row, 1e-6)[..., None])
     if bloom > 0.0:
         out = out + np.float32(bloom) * field
     return out.astype(np.float32)

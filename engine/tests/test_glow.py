@@ -67,3 +67,18 @@ def test_bloom_adds_light_around_sources():
     img = _scene([40.0, 4.0, 4.0])
     out = light_spill(img, Y, _p(glow_bloom=0.2))
     assert (out @ Y)[100, 30] > (img @ Y)[100, 30]
+
+
+def test_neutralize_clears_the_cast_away_from_lights_and_keeps_it_near():
+    rng = np.random.default_rng(3)
+    size = 240
+    img = np.empty((size, size, 3), np.float32)
+    img[...] = np.array([0.22, 0.18, 0.11], np.float32)  # warm light everywhere
+    img *= rng.uniform(0.98, 1.02, img.shape).astype(np.float32)
+    lamp = np.array([30.0, 22.0, 9.0], np.float32)
+    img[110:120, 10:20] = lamp * rng.uniform(0.9, 1.1, (10, 10, 3))
+    out = light_spill(img, Y, _p(scene_neutralize=1.0))
+    near, far = out[115, 26], out[115, 230]
+    assert far[0] / far[2] < 1.15  # far: close to neutral
+    assert near[0] / near[2] > 1.5  # near the lamp: its warm colour stays
+    np.testing.assert_allclose(out @ Y, img @ Y, rtol=1e-2)

@@ -110,6 +110,13 @@ SPECS: dict[str, Spec] = {
     "chroma_vibrance_cast": Spec(
         1.0, 0.0, 1.0, "chroma: vibrance measured from the scene cast (1) or from neutral (0)"
     ),
+    "scene_neutralize": Spec(
+        0.0,
+        0.0,
+        1.0,
+        "chroma: share of the colour covering the frame removed away from the lights "
+        "(1 = neutral far from lights; near them the light colour stays)",
+    ),
     "glow_tint": Spec(
         0.0,
         0.0,
@@ -240,6 +247,7 @@ class RenderParams:
     chroma_saturation: float = SPECS["chroma_saturation"].default
     chroma_vibrance: float = SPECS["chroma_vibrance"].default
     chroma_vibrance_cast: float = SPECS["chroma_vibrance_cast"].default
+    scene_neutralize: float = SPECS["scene_neutralize"].default
     glow_tint: float = SPECS["glow_tint"].default
     glow_bloom: float = SPECS["glow_bloom"].default
     glow_radius: float = SPECS["glow_radius"].default

@@ -235,7 +235,7 @@ def vibrance(ratio: np.ndarray, amount: float, cast_weight: float = 0.0) -> np.n
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
-    if params.glow_tint > 0.0 or params.glow_bloom > 0.0:
+    if params.glow_tint > 0.0 or params.glow_bloom > 0.0 or params.scene_neutralize > 0.0:
         y_row = colour.RGB_COLOURSPACES[_OUT_NAMES[params.output_space]].matrix_RGB_to_XYZ[1]
         rgb = light_spill(rgb, y_row, params)
     pos = np.maximum(rgb, 0.0)
