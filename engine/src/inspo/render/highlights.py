@@ -15,9 +15,11 @@ compressed: detail' = detail * (1 + k * w), w growing to 1 at 2 EV of compressio
 
 Where the sensor clipped, a display curve would have turned the pixel white anyway; once brought
 down, a pixel with two channels clipped and the third just short shows as a yellow or cyan patch.
-Pixels whose largest channel, relative to that channel's maximum in the frame, is above 75 % are
-moved towards neutral (fully from 95 %), in proportion to how much their region is compressed,
-so frames that did not clip keep the colour of their brightest surfaces.
+Pixels whose second largest channel, relative to that channel's maximum in the frame, is above
+75 % are moved towards neutral (fully from 95 %), in proportion to how much their region is
+compressed, so frames that did not clip keep the colour of their brightest surfaces. The second
+channel, not the largest, because a coloured light clips in one channel only (a red LED strip:
+red at 94 % of its maximum, green and blue at 35 %) and has to keep its colour.
 
 The base comes from a guided filter (the image guides itself), which follows strong edges such
 as a window frame instead of blurring across them; a plain blur would leave a dark band inside
@@ -97,7 +99,7 @@ def compress_highlights(ws: np.ndarray, y_row: np.ndarray, params) -> np.ndarray
     delta = compression_ev(base, params)
     squeezed = np.clip(delta * np.float32(-0.5), 0.0, 1.0)  # 1 from 2 EV of compression
     top = ws.reshape(-1, 3).max(axis=0)
-    near = (ws / np.maximum(top, _FLOOR).astype(np.float32)).max(axis=-1)
+    near = np.sort(ws / np.maximum(top, _FLOOR).astype(np.float32), axis=-1)[..., 1]
     clip_w = (_smoothstep(0.75, 0.95, near) * squeezed)[..., None]
     ws = ws + clip_w * (y[..., None] - ws)
     if params.highlight_detail > 0.0:

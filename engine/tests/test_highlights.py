@@ -60,3 +60,11 @@ def test_clipped_colour_turns_neutral_when_compressed():
     ws[150:250, 250:350] *= np.array([1.0, 1.0, 0.85], np.float32)  # blue just short of clipping
     out = compress_highlights(ws, Y_ROW, P)[200, 300]
     assert abs(out[2] / out[1] - 1.0) < 0.02
+
+
+def test_light_clipped_in_one_channel_keeps_its_colour():
+    ws = _scene()
+    ws[150:250, 250:350] *= np.array([1.0, 0.1, 0.1], np.float32)  # red light, red channel only
+    ws[20:60, 20:60] = 0.18 * 2.0**7.0  # a white light elsewhere sets each channel's maximum
+    out = compress_highlights(ws, Y_ROW, P)[200, 300]
+    assert out[1] / out[0] < 0.15
