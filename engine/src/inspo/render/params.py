@@ -95,6 +95,42 @@ SPECS: dict[str, Spec] = {
         "chroma: how far beyond display range (as a multiple) a colour must be "
         "to turn fully white; slight excess only darkens (0 = any excess turns white)",
     ),
+    "chroma_saturation": Spec(
+        1.0, 0.0, 2.0, "chroma: purity gain for all colours before the curve (1 = unchanged)"
+    ),
+    "hue_shift_red": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around red (+ towards the next hue)"
+    ),
+    "hue_shift_yellow": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around yellow (+ towards the next hue)"
+    ),
+    "hue_shift_green": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around green (+ towards the next hue)"
+    ),
+    "hue_shift_cyan": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around cyan (+ towards the next hue)"
+    ),
+    "hue_shift_blue": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around blue (+ towards the next hue)"
+    ),
+    "hue_shift_magenta": Spec(
+        0.0, -30.0, 30.0, "chroma: hue rotation in degrees around magenta (+ towards the next hue)"
+    ),
+    "shadow_tint_a": Spec(
+        0.0, -5.0, 5.0, "chroma: colour added to shadows, Oklab a x100 (+ magenta, - green)"
+    ),
+    "shadow_tint_b": Spec(
+        0.0, -5.0, 5.0, "chroma: colour added to shadows, Oklab b x100 (+ yellow, - blue)"
+    ),
+    "highlight_tint_a": Spec(
+        0.0, -5.0, 5.0, "chroma: colour added to highlights, Oklab a x100 (+ magenta, - green)"
+    ),
+    "highlight_tint_b": Spec(
+        0.0, -5.0, 5.0, "chroma: colour added to highlights, Oklab b x100 (+ yellow, - blue)"
+    ),
+    "display_white": Spec(
+        1.0, 0.5, 1.0, "chroma: display-linear level of the brightest white (paper white)"
+    ),
     "gamut_threshold": Spec(
         0.2, 0.0, 0.5, "chroma, agx: channel ratio below which colours are compressed into gamut"
     ),
@@ -146,6 +182,18 @@ class RenderParams:
     hue_light_cyan: float = SPECS["hue_light_cyan"].default
     hue_light_blue: float = SPECS["hue_light_blue"].default
     hue_light_magenta: float = SPECS["hue_light_magenta"].default
+    chroma_saturation: float = SPECS["chroma_saturation"].default
+    hue_shift_red: float = SPECS["hue_shift_red"].default
+    hue_shift_yellow: float = SPECS["hue_shift_yellow"].default
+    hue_shift_green: float = SPECS["hue_shift_green"].default
+    hue_shift_cyan: float = SPECS["hue_shift_cyan"].default
+    hue_shift_blue: float = SPECS["hue_shift_blue"].default
+    hue_shift_magenta: float = SPECS["hue_shift_magenta"].default
+    shadow_tint_a: float = SPECS["shadow_tint_a"].default
+    shadow_tint_b: float = SPECS["shadow_tint_b"].default
+    highlight_tint_a: float = SPECS["highlight_tint_a"].default
+    highlight_tint_b: float = SPECS["highlight_tint_b"].default
+    display_white: float = SPECS["display_white"].default
     agx_inset: float = SPECS["agx_inset"].default
     agx_outset: float = SPECS["agx_outset"].default
     agx_min_ev: float = SPECS["agx_min_ev"].default

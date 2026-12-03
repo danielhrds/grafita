@@ -151,3 +151,50 @@ def test_highlight_options_keep_neutrals_and_range(kw):
     x = rng.uniform(0.0, 1.0, (32, 32, 3)) ** 4 * 0.18 * 2.0 ** rng.uniform(-6, 9, (32, 32, 1))
     out, _ = _run("chroma", x, **kw)
     assert np.isfinite(out).all() and out.min() >= 0.0 and out.max() <= 1.0
+
+
+def test_rotate_hue_moves_red_towards_yellow_and_keeps_neutral_and_rms():
+    from inspo.render.display import hue_weights, rotate_hue
+
+    x = np.array([[1.4, 0.8, 0.8], [1.0, 1.0, 1.0]], np.float32)
+    out = rotate_hue(x, np.full(2, np.radians(60.0), np.float32))
+    np.testing.assert_allclose(out[1], 1.0, atol=1e-6)
+    np.testing.assert_allclose(np.sqrt((out**2).mean(-1)), np.sqrt((x**2).mean(-1)), atol=1e-6)
+    w, _ = hue_weights(out[:1])
+    assert w[0, 1] == pytest.approx(1.0, abs=1e-5)  # sits on the yellow anchor
+
+
+def test_hue_shift_moves_only_its_own_hue():
+    red, blue = np.array([1.0, 0.3, 0.3]), np.array([0.3, 0.3, 1.0])
+    x = np.stack([red * 0.18, blue * 0.18])[None]
+    h0 = _oklab_hue(_run("chroma", x)[0][0])
+    h1 = _oklab_hue(_run("chroma", x, hue_shift_red=20.0)[0][0])
+    assert abs(h1[0] - h0[0]) > 10.0
+    assert abs(h1[1] - h0[1]) < 0.5
+
+
+def test_saturation_zero_gives_neutral():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0.0, 1.0, (8, 8, 3)) * 0.5
+    out, _ = _run("chroma", x, chroma_saturation=0.0)
+    assert np.ptp(out, axis=-1).max() < 2e-3
+
+
+def test_display_white_caps_the_brightest_white():
+    out, _ = _run("chroma", GREY, display_white=0.72)
+    assert srgb_eotf(out[0, -1, 1]) == pytest.approx(0.72, abs=2e-3)
+
+
+def test_split_tone_matches_oklab_and_tints_only_where_asked():
+    from inspo.render.display import split_tone
+
+    lin = (np.linspace(0.0, 0.9, 400)[:, None] * np.ones(3)).astype(np.float32)
+    same = split_tone(lin, "srgb", (0.0, 0.0), (0.0, 0.0))
+    np.testing.assert_allclose(same, lin, atol=1e-5)
+    toned = split_tone(lin, "srgb", (-2.0, 0.0), (0.0, 3.0))
+    lab = colour.XYZ_to_Oklab(colour.RGB_to_XYZ(toned, colour.RGB_COLOURSPACES["sRGB"]))
+    L, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
+    shadows, highs = (L > 0.2) & (L < 0.35), L > 0.85
+    assert np.all(a[shadows] < -0.015) and np.all(np.abs(b[shadows]) < 1e-3)
+    assert np.all(b[highs] > 0.025) and np.all(np.abs(a[highs]) < 1e-3)
+    assert np.abs(lab[L < 0.03, 1:]).max() < 1e-3  # black stays neutral

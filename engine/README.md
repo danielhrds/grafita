@@ -48,9 +48,15 @@ edge where a channel crosses zero. `chroma` does it by moving all three channels
 together, which keeps the hue (lifting only the negative channel turns a deep red orange).
 
 `chroma` also has per-hue adjustments at six anchors (red, yellow, green, cyan, blue, magenta):
-`hue_sat_*` scales purity and `hue_light_*` shifts the tone of saturated colours in EV. Anchor
-weights are raised cosines on an RGB opponent hue, so the adjustment varies smoothly between
-anchors and leaves neutrals untouched.
+`hue_sat_*` scales purity, `hue_light_*` shifts the tone of saturated colours in EV and
+`hue_shift_*` rotates the hue about the neutral axis. Anchor weights are raised cosines on an
+RGB opponent hue, so the adjustment varies smoothly between anchors and leaves neutrals
+untouched. `chroma_saturation` scales the purity of every colour before the curve.
+
+Print-like controls: `display_white` puts the brightest white below display white, as the
+paper white of a print does, and the `shadow_tint_*` / `highlight_tint_*` pairs add a fixed
+Oklab (a, b) offset to shadows and highlights (split toning). Shadows fade in from black and
+out by the mid tones; highlights start above mid grey. Black stays neutral.
 
 Bright saturated light: `chroma_norm_luminance` drives the tone by luminance instead of the
 RMS of the channels, so a coloured light is as bright as white light of the same luminance.
@@ -137,6 +143,11 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `chroma_highlight_range` | 0 | 0..8 | chroma: overshoot at which colours turn fully white (0 = any) |
 | `hue_sat_<hue>` | 1 | 0..2 | chroma: purity gain around red, yellow, green, cyan, blue or magenta |
 | `hue_light_<hue>` | 0 | -1..1 | chroma: tone shift in EV for saturated colours of that hue |
+| `hue_shift_<hue>` | 0 | -30..30 | chroma: hue rotation in degrees around that hue (+ towards the next hue: red to yellow, ...) |
+| `chroma_saturation` | 1 | 0..2 | chroma: purity gain for all colours |
+| `display_white` | 1 | 0.5..1 | chroma: display-linear level of the brightest white (paper white) |
+| `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
+| `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
 | `agx_inset` | 0.2 | 0..0.6 | agx: channel mixing before the curve |
 | `agx_outset` | 0.15 | 0..0.6 | agx: purity restored after the curve |
 | `agx_min_ev` | -10 | -16..-4 | agx: stops below mid grey mapped to black (white is `white_ev`) |

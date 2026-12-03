@@ -7,7 +7,8 @@ Each transform is one way of mapping unbounded scene light into a display cube:
 - ``chroma``: the same curve applied to a norm of the pixel, with the pixel's RGB ratios kept;
   purity is rolled off towards white as brightness approaches display white, and colours
   outside the output gamut are desaturated towards neutral smoothly. Hue stays put. Optional
-  per-hue purity and tone adjustments at six anchors.
+  global purity, per-hue purity, tone and hue rotation at six anchors, a paper white below
+  display white and colour offsets for shadows and highlights (split toning).
 - ``agx``: per-channel sigmoid in log2 space between two primaries matrices. The first mixes
   the channels (desaturates) so that bright saturated colours travel towards white instead of
   skewing; the second restores part of the purity afterwards.
@@ -72,10 +73,71 @@ def hue_weights(ratio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return w.astype(np.float32), np.clip(sat, 0.0, 1.0).astype(np.float32)
 
 
-def _hue_params(params) -> tuple[np.ndarray, np.ndarray]:
+def _hue_params(params) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     sat = np.array([getattr(params, f"hue_sat_{h}") for h in HUES], np.float32)
     light = np.array([getattr(params, f"hue_light_{h}") for h in HUES], np.float32)
-    return sat, light
+    shift = np.array([getattr(params, f"hue_shift_{h}") for h in HUES], np.float32)
+    return sat, light, np.radians(shift)
+
+
+def rotate_hue(ratio: np.ndarray, angle: np.ndarray) -> np.ndarray:
+    """Rotates RGB about the neutral axis by `angle` radians (per pixel). Positive angles move
+    red towards yellow, yellow towards green and so on. Neutral and the RMS of the channels are
+    unchanged, so only the hue moves."""
+    r, g, b = ratio[..., 0], ratio[..., 1], ratio[..., 2]
+    cos, sin = np.cos(angle), np.sin(angle)
+    k = 1.0 / np.sqrt(3.0)
+    along = (r + g + b) / 3.0 * (1.0 - cos)
+    return np.stack(
+        [
+            r * cos + k * (b - g) * sin + along,
+            g * cos + k * (r - b) * sin + along,
+            b * cos + k * (g - r) * sin + along,
+        ],
+        axis=-1,
+    )
+
+
+_OKLAB_M1 = np.array(
+    [
+        [0.8189330101, 0.3618667424, -0.1288597137],
+        [0.0329845436, 0.9293118715, 0.0361456387],
+        [0.0482003018, 0.2643662691, 0.6338517070],
+    ]
+)
+_OKLAB_M2 = np.array(
+    [
+        [0.2104542553, 0.7936177850, -0.0040720468],
+        [1.9779984951, -2.4285922050, 0.4505937099],
+        [0.0259040371, 0.7827717662, -0.8086757660],
+    ]
+)
+
+
+@cache
+def _oklab_matrices(output_space: str) -> tuple[np.ndarray, np.ndarray]:
+    to_lms = _OKLAB_M1 @ colour.RGB_COLOURSPACES[_OUT_NAMES[output_space]].matrix_RGB_to_XYZ
+    return to_lms.astype(np.float32), np.linalg.inv(to_lms).astype(np.float32)
+
+
+def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
+    s = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return s * s * (3.0 - 2.0 * s)
+
+
+def split_tone(lin: np.ndarray, output_space: str, shadow, highlight) -> np.ndarray:
+    """Adds fixed Oklab (a, b) offsets to shadows and highlights of display-linear RGB.
+    Shadows are L 0.05..0.6 (fading in from black, out by mid tones), highlights L 0.55..0.85
+    and above. Offsets are in Oklab units x100."""
+    to_lms, from_lms = _oklab_matrices(output_space)
+    lab = np.cbrt(np.maximum(lin, 0.0) @ to_lms.T) @ _OKLAB_M2.T.astype(np.float32)
+    lum = lab[..., 0]
+    w_sh = _smoothstep(0.05, 0.2, lum) * (1.0 - _smoothstep(0.35, 0.6, lum))
+    w_hi = _smoothstep(0.55, 0.85, lum)
+    for i in (0, 1):
+        lab[..., 1 + i] += (shadow[i] * w_sh + highlight[i] * w_hi) / 100.0
+    lms = (lab @ np.linalg.inv(_OKLAB_M2).T.astype(np.float32)) ** 3
+    return lms @ from_lms.T
 
 
 def _desaturate_into_gamut(ratio: np.ndarray, threshold: float) -> np.ndarray:
@@ -125,9 +187,14 @@ def _chroma(ws, params):
         scale = (lum / norm) ** w
         norm = norm * scale
         ratio = ratio / scale
-    sat_gain, light_ev = _hue_params(params)
-    if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0):
+    if params.chroma_saturation != 1.0:
+        ratio = 1.0 + (ratio - 1.0) * params.chroma_saturation
+        ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
+    sat_gain, light_ev, shift = _hue_params(params)
+    if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0) or np.any(shift != 0.0):
         w, sat = hue_weights(ratio)
+        if np.any(shift != 0.0):
+            ratio = rotate_hue(ratio, w @ shift)
         ratio = 1.0 + (ratio - 1.0) * (w @ sat_gain)[..., None]
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
         norm = norm * np.exp2((w @ light_ev) * sat)[..., None]
@@ -139,6 +206,11 @@ def _chroma(ws, params):
     out = _fit_highlights(
         out, params.output_space, params.chroma_highlight_white, params.chroma_highlight_range
     )
+    out = out * params.display_white
+    shadow = (params.shadow_tint_a, params.shadow_tint_b)
+    highlight = (params.highlight_tint_a, params.highlight_tint_b)
+    if any(shadow) or any(highlight):
+        out = split_tone(out, params.output_space, shadow, highlight)
     return srgb_oetf(np.clip(out, 0.0, 1.0)).astype(np.float32), {"out_of_gamut_pct": oog}
 
 
