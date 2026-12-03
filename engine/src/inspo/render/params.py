@@ -44,6 +44,16 @@ SPECS: dict[str, Spec] = {
     "wb_tint": Spec(
         0.0, -1.0, 1.0, "rendered white shifted magenta (+) or green (-); 1 = 0.02 Duv"
     ),
+    "wb_fixed_kelvin": Spec(
+        0.0,
+        0.0,
+        12000.0,
+        "neutralize light of this colour temperature instead of the camera's white balance"
+        " (0 = camera white balance; 2000 and up otherwise)",
+    ),
+    "wb_fixed_duv": Spec(
+        0.0, -0.03, 0.03, "Duv of the fixed white (+ green, - magenta); used with wb_fixed_kelvin"
+    ),
     "contrast": Spec(1.2, 0.8, 2.0, "power of the tone curve; slope around mid grey"),
     "toe": Spec(0.01, 0.0, 0.1, "shadow compression; larger values deepen the toe"),
     "mid_grey_out": Spec(0.18, 0.05, 0.4, "display-linear value for scene mid grey (0.18)"),
@@ -218,6 +228,8 @@ class RenderParams:
     wb_adaptation: float = SPECS["wb_adaptation"].default
     wb_temperature: float = SPECS["wb_temperature"].default
     wb_tint: float = SPECS["wb_tint"].default
+    wb_fixed_kelvin: float = SPECS["wb_fixed_kelvin"].default
+    wb_fixed_duv: float = SPECS["wb_fixed_duv"].default
     contrast: float = SPECS["contrast"].default
     toe: float = SPECS["toe"].default
     mid_grey_out: float = SPECS["mid_grey_out"].default

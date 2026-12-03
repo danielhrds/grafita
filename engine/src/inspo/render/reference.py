@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..color.dng_matrix import CameraToXYZ, camera_to_xyz, partial_adaptation
+from ..color.dng_matrix import CameraToXYZ, camera_to_xyz, cct_to_xy, partial_adaptation
 from ..color.spaces import XYZ_D50_TO_ACESCG
 from ..dng.reader import DngImage
 from .defects import remove_hot_pixels
@@ -31,8 +31,11 @@ class RenderResult:
 
 def camera_to_acescg(img: DngImage, params: RenderParams) -> tuple[np.ndarray, CameraToXYZ]:
     cam = camera_to_xyz(img.metadata)
+    ref = None
+    if params.wb_fixed_kelvin > 0.0:
+        ref = cct_to_xy(max(params.wb_fixed_kelvin, 2000.0), params.wb_fixed_duv)
     wb = partial_adaptation(
-        cam.white_xy, params.wb_adaptation, params.wb_temperature, params.wb_tint
+        cam.white_xy, params.wb_adaptation, params.wb_temperature, params.wb_tint, ref
     )
     m = XYZ_D50_TO_ACESCG @ wb @ cam.matrix
     return m, cam

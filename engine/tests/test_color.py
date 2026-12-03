@@ -73,6 +73,28 @@ def test_temperature_and_tint_shift_the_rendered_white(temperature, tint):
     assert duv - duv0 == pytest.approx(-TINT_DUV * tint, abs=2e-4)
 
 
+def test_fixed_white_renders_that_light_neutral():
+    from inspo.color.dng_matrix import cct_to_xy
+
+    ref = cct_to_xy(4000.0)
+    m = partial_adaptation(STD_A_XY, 1.0, reference_xy=ref)
+    # camera matrices map the camera white to D50, so XYZ of a 4000 K light is its
+    # chromaticity adapted from the camera white to D50
+    from inspo.color.spaces import bradford
+
+    light = bradford(STD_A_XY, D50_XY) @ xy_to_XYZ(ref)
+    np.testing.assert_allclose(XYZ_to_xy(m @ light), D50_XY, atol=1e-6)
+    assert (m @ xy_to_XYZ(D50_XY))[1] == pytest.approx(1.0)
+    # amount 0 is the light as recorded, the same as without a fixed white
+    np.testing.assert_allclose(
+        partial_adaptation(STD_A_XY, 0.0, reference_xy=ref), partial_adaptation(STD_A_XY, 0.0)
+    )
+    # fixing the white at the camera's own estimate changes nothing
+    np.testing.assert_allclose(
+        partial_adaptation(STD_A_XY, 1.0, reference_xy=STD_A_XY), np.eye(3), atol=1e-9
+    )
+
+
 def test_temperature_and_tint_add_to_partial_adaptation():
     """With no shift the matrix is the plain partial adaptation."""
     np.testing.assert_allclose(

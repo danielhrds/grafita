@@ -122,8 +122,18 @@ def shift_white(xy: np.ndarray, temperature: float, tint: float) -> np.ndarray:
     return colour.UCS_uv_to_xy(uv)
 
 
+def cct_to_xy(cct: float, duv: float = 0.0) -> np.ndarray:
+    """Chromaticity of a white given by correlated colour temperature and Duv (Robertson 1968)."""
+    uv = colour.temperature.CCT_to_uv(np.array([cct, duv]), "Robertson 1968")
+    return np.asarray(colour.UCS_uv_to_xy(uv), dtype=np.float64)
+
+
 def partial_adaptation(
-    white_xy: np.ndarray, amount: float, temperature: float = 0.0, tint: float = 0.0
+    white_xy: np.ndarray,
+    amount: float,
+    temperature: float = 0.0,
+    tint: float = 0.0,
+    reference_xy: np.ndarray | None = None,
 ) -> np.ndarray:
     """XYZ D50 -> XYZ D50 matrix that brings back (1 - amount) of the scene illuminant colour,
     then shifts the rendered white by `temperature` and `tint` (see shift_white).
@@ -131,7 +141,17 @@ def partial_adaptation(
     amount = 1 keeps the full white balance (neutral surfaces render neutral); amount = 0 renders
     the light as the camera recorded it. Interpolation happens in xy between D50 and the scene
     white, then a Bradford transform moves D50 to that intermediate white.
+
+    With `reference_xy`, the white balance neutralizes that fixed white instead of the camera's
+    estimate: light of that colour renders neutral and every other light keeps its colour
+    relative to it, whatever the camera picked for the frame. amount then blends between the
+    fixed white (1) and the light as recorded (0).
     """
+    if reference_xy is not None:
+        ref = D50_XY + amount * (np.asarray(reference_xy) - D50_XY)
+        m = bradford(ref, D50_XY) @ bradford(D50_XY, np.asarray(white_xy))
+        m = bradford(D50_XY, shift_white(D50_XY, temperature, tint)) @ m
+        return m / (m @ xy_to_XYZ(D50_XY))[1]
     if amount >= 1.0 and temperature == 0.0 and tint == 0.0:
         return np.eye(3)
     target = D50_XY + (1.0 - amount) * (np.asarray(white_xy) - D50_XY)
