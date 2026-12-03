@@ -25,6 +25,7 @@ import numpy as np
 
 from ..color.spaces import OUTPUT_SPACES, srgb_oetf
 from .glow import light_spill
+from .grain import add_grain
 from .params import HUES
 from .pixels import apply_matrix
 from .tone import SCENE_GREY, ToneCurve
@@ -33,7 +34,8 @@ from .tone import SCENE_GREY, ToneCurve
 def display_transform(ws: np.ndarray, params) -> tuple[np.ndarray, dict[str, float]]:
     """`ws` is exposed scene-linear ACEScg (H, W, 3). Returns encoded RGB in [0, 1] and stats."""
     fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2}
-    return fn[params.display_transform](ws, params)
+    out, stats = fn[params.display_transform](ws, params)
+    return add_grain(out, params), stats
 
 
 def _curve(params) -> ToneCurve:

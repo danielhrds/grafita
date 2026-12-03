@@ -184,6 +184,17 @@ SPECS: dict[str, Spec] = {
         "chroma: how much saturated colours are spared the shadow/highlight tints "
         "(1 = a fully saturated light gets none)",
     ),
+    "grain_amount": Spec(
+        0.0, 0.0, 0.1, "grain strength: standard deviation in display-encoded units at mid tone"
+    ),
+    "grain_size": Spec(
+        1.5, 0.5, 8.0, "grain size in pixels of a 4000 px long side (scaled with the frame)"
+    ),
+    "grain_shadows": Spec(0.4, 0.0, 1.5, "grain strength at black, relative to the midtones"),
+    "grain_highlights": Spec(0.4, 0.0, 1.5, "grain strength at white, relative to the midtones"),
+    "grain_colour": Spec(
+        0.0, 0.0, 1.0, "independent grain per channel on top of the luminance grain (0 = mono)"
+    ),
     "display_white": Spec(
         1.0, 0.5, 1.0, "chroma: display-linear level of the brightest white (paper white)"
     ),
@@ -276,6 +287,11 @@ class RenderParams:
     highlight_tint_a: float = SPECS["highlight_tint_a"].default
     highlight_tint_b: float = SPECS["highlight_tint_b"].default
     split_tone_protect: float = SPECS["split_tone_protect"].default
+    grain_amount: float = SPECS["grain_amount"].default
+    grain_size: float = SPECS["grain_size"].default
+    grain_shadows: float = SPECS["grain_shadows"].default
+    grain_highlights: float = SPECS["grain_highlights"].default
+    grain_colour: float = SPECS["grain_colour"].default
     display_white: float = SPECS["display_white"].default
     agx_inset: float = SPECS["agx_inset"].default
     agx_outset: float = SPECS["agx_outset"].default

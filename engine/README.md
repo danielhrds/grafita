@@ -12,6 +12,7 @@ DNG (JPEG XL or lossless JPEG)
      (wb_temperature, wb_tint)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
   -> display transform (reference, chroma, agx or aces2) into sRGB or Display P3
+  -> grain
   -> sRGB transfer function
 ```
 
@@ -65,6 +66,14 @@ Oklab (a, b) offset to shadows and highlights (split toning). Shadows fade in fr
 out by the mid tones; highlights start above mid grey. Black stays neutral.
 `split_tone_protect` scales both tints by how neutral the pixel is in the scene, so a saturated
 light that the curve whitens (a red tail light) keeps its hue instead of taking the tint.
+
+Grain (`grain.py`), added to the display-encoded output of any transform: a fine and a coarser
+noise layer drawn at the grain's own resolution and scaled up. `grain_size` is in pixels of a
+4000 px long side and scales with the frame, so 12, 24 and 50 MP renders get the same grain.
+`grain_amount` is the standard deviation at mid tone; `grain_shadows` and `grain_highlights` set
+the strength at black and white relative to it. The grain is luminance only unless
+`grain_colour` adds independent noise per channel. The seed is taken from the image, so each
+photo has its own pattern and renders are repeatable. About 0.8 s for 24 MP.
 
 Light spill (`glow.py`): pixels more than `glow_threshold_ev` above mid grey act as light
 sources; clipped pixels, which highlight reconstruction leaves all one exact colour, are left out
@@ -181,6 +190,11 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
 | `split_tone_protect` | 1 | 0..1 | chroma: how much saturated colours are spared the tints |
+| `grain_amount` | 0 | 0..0.1 | grain standard deviation at mid tone, display-encoded units |
+| `grain_size` | 1.5 | 0.5..8 | grain size in pixels of a 4000 px long side |
+| `grain_shadows` | 0.4 | 0..1.5 | grain strength at black, relative to the midtones |
+| `grain_highlights` | 0.4 | 0..1.5 | grain strength at white, relative to the midtones |
+| `grain_colour` | 0 | 0..1 | independent grain per channel (0 = luminance only) |
 | `scene_neutralize` | 0 | 0..1 | chroma: colour of the frame removed away from the lights |
 | `glow_tint` | 0 | 0..2 | chroma: light colour carried onto surfaces near bright lights |
 | `glow_bloom` | 0 | 0..0.5 | chroma: light of bright sources added around them (glare) |
