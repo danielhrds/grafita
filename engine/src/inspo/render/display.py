@@ -14,6 +14,9 @@ Each transform is one way of mapping unbounded scene light into a display cube:
   skewing; the second restores part of the purity afterwards.
 - ``aces2``: the ACES 2 output transform through OpenColorIO (optional dependency), as an
   external reference.
+- ``lut``: a 3D table from exposed scene-linear ACEScg to sRGB-encoded output (``lut_file``,
+  see ``lut``), for looks measured from another renderer. Light spill, when enabled, runs
+  before the table.
 
 All take the same exposed scene-linear input, so differences come from the transform alone.
 """
@@ -26,6 +29,7 @@ import numpy as np
 from ..color.spaces import OUTPUT_SPACES, srgb_oetf
 from .glow import light_spill
 from .grain import add_grain
+from .lut import apply_lut, load_lut
 from .params import HUES
 from .pixels import apply_matrix
 from .tone import SCENE_GREY, ToneCurve
@@ -33,7 +37,7 @@ from .tone import SCENE_GREY, ToneCurve
 
 def display_transform(ws: np.ndarray, params) -> tuple[np.ndarray, dict[str, float]]:
     """`ws` is exposed scene-linear ACEScg (H, W, 3). Returns encoded RGB in [0, 1] and stats."""
-    fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2}
+    fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2, "lut": _lut}
     out, stats = fn[params.display_transform](ws, params)
     return add_grain(out, params), stats
 
@@ -398,3 +402,16 @@ def _aces2(ws, params):
     out = np.ascontiguousarray(ws, dtype=np.float32).copy()
     _aces_processor(params.output_space).applyRGB(out)
     return np.clip(out, 0.0, 1.0), {"out_of_gamut_pct": float("nan")}
+
+
+_ACESCG_Y = colour.RGB_COLOURSPACES["ACEScg"].matrix_RGB_to_XYZ[1].astype(np.float32)
+
+
+def _lut(ws, params):
+    if params.output_space != "srgb":
+        raise ValueError('display_transform "lut" tables are encoded for sRGB output')
+    rgb = ws
+    if params.glow_tint > 0.0 or params.glow_bloom > 0.0 or params.scene_neutralize > 0.0:
+        rgb = light_spill(rgb, _ACESCG_Y, params)
+    out = apply_lut(rgb, load_lut(params.lut_file))
+    return np.clip(out, 0.0, 1.0, out=out), {"out_of_gamut_pct": float("nan")}

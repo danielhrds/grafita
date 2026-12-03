@@ -220,7 +220,7 @@ SPECS: dict[str, Spec] = {
 }
 
 HUES = ("red", "yellow", "green", "cyan", "blue", "magenta")
-DISPLAY_TRANSFORMS = ("reference", "chroma", "agx", "aces2")
+DISPLAY_TRANSFORMS = ("reference", "chroma", "agx", "aces2", "lut")
 
 OUTPUT_SPACES = ("srgb", "display-p3")
 
@@ -301,6 +301,7 @@ class RenderParams:
     agx_shoulder_power: float = SPECS["agx_shoulder_power"].default
     display_transform: str = "reference"
     output_space: str = "srgb"
+    lut_file: str = ""  # 3D table for display_transform "lut" (see lut.py)
 
     def __post_init__(self):
         for f in fields(self):
@@ -312,6 +313,8 @@ class RenderParams:
             raise ValueError(f"display_transform must be one of {DISPLAY_TRANSFORMS}")
         if self.output_space not in OUTPUT_SPACES:
             raise ValueError(f"output_space must be one of {OUTPUT_SPACES}")
+        if self.display_transform == "lut" and not self.lut_file:
+            raise ValueError('display_transform "lut" needs lut_file')
 
     @classmethod
     def from_toml(cls, path: str | Path) -> "RenderParams":

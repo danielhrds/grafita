@@ -11,7 +11,7 @@ DNG (JPEG XL or lossless JPEG)
   -> optional partial or fixed white balance (wb_adaptation, wb_fixed_kelvin) and white shift
      (wb_temperature, wb_tint)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
-  -> display transform (reference, chroma, agx or aces2) into sRGB or Display P3
+  -> display transform (reference, chroma, agx, aces2 or lut) into sRGB or Display P3
   -> grain
   -> sRGB transfer function
 ```
@@ -66,6 +66,13 @@ Oklab (a, b) offset to shadows and highlights (split toning). Shadows fade in fr
 out by the mid tones; highlights start above mid grey. Black stays neutral.
 `split_tone_protect` scales both tints by how neutral the pixel is in the scene, so a saturated
 light that the curve whitens (a red tail light) keeps its hue instead of taking the tint.
+
+3D tables (`lut.py`, `display_transform = "lut"`, `lut_file`): a table from exposed scene-linear
+ACEScg to sRGB-encoded output, for looks measured from another renderer. Each channel is looked
+up as log2(x / grey) over the table's [ev_min, ev_max] range, with tetrahedral interpolation (exact
+on the grid, neutral input stays neutral). The file is an .npz with `lut` (N, N, N, 3, indexed
+[r, g, b]), `ev_min`, `ev_max` and `grey`. White balance and exposure act before the table, light
+spill (when enabled) runs on its input and grain on its output. About 4.5 s for 24 MP in NumPy.
 
 Grain (`grain.py`), added to the display-encoded output of any transform: a fine and a coarser
 noise layer drawn at the grain's own resolution and scaled up. `grain_size` is in pixels of a
