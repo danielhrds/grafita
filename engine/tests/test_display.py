@@ -198,3 +198,36 @@ def test_split_tone_matches_oklab_and_tints_only_where_asked():
     assert np.all(a[shadows] < -0.015) and np.all(np.abs(b[shadows]) < 1e-3)
     assert np.all(b[highs] > 0.025) and np.all(np.abs(a[highs]) < 1e-3)
     assert np.abs(lab[L < 0.03, 1:]).max() < 1e-3  # black stays neutral
+
+
+def _oklab_l(encoded):
+    xyz = colour.RGB_to_XYZ(srgb_eotf(encoded), colour.RGB_COLOURSPACES["sRGB"])
+    return colour.XYZ_to_Oklab(xyz)[..., 0]
+
+
+def test_shadow_lift_raises_dark_scene_to_floor_and_keeps_order():
+    rng = np.random.default_rng(7)
+    dark = (0.18 * 2.0 ** rng.uniform(-6.5, -1, (64, 64, 1)) * np.ones(3)).astype(np.float32)
+    off, _ = _run("chroma", dark)
+    on, _ = _run("chroma", dark, shadow_lift_auto=1.0, shadow_lift_max_ev=2.8)
+    l_off, l_on = _oklab_l(off[..., 1:2].repeat(3, -1)), _oklab_l(on[..., 1:2].repeat(3, -1))
+    assert np.percentile(l_off, 10) < 0.08
+    assert np.percentile(l_on, 10) == pytest.approx(0.115, abs=0.01)
+    order = np.argsort(dark[..., 1].ravel())
+    assert np.all(np.diff(on[..., 1].ravel()[order]) >= -1e-6)
+
+
+def test_shadow_lift_leaves_bright_scene_alone():
+    rng = np.random.default_rng(8)
+    bright = (0.18 * 2.0 ** rng.uniform(-1, 3, (32, 32, 1)) * np.ones(3)).astype(np.float32)
+    off, _ = _run("chroma", bright)
+    on, _ = _run("chroma", bright, shadow_lift_auto=1.0)
+    np.testing.assert_array_equal(on, off)
+
+
+def test_shadow_lift_ramp_stays_monotonic_at_max_lift():
+    ramp = np.concatenate([GREY, GREY * 1e-3], axis=1).astype(np.float32)
+    out, _ = _run("chroma", ramp, shadow_lift_auto=1.0, shadow_lift_max_ev=2.8)
+    g = np.sort(ramp[0, :, 1])
+    vals = out[0, np.argsort(ramp[0, :, 1]), 1]
+    assert np.all(np.diff(vals) >= -1e-6) and g.size == vals.size

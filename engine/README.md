@@ -58,6 +58,12 @@ paper white of a print does, and the `shadow_tint_*` / `highlight_tint_*` pairs 
 Oklab (a, b) offset to shadows and highlights (split toning). Shadows fade in from black and
 out by the mid tones; highlights start above mid grey. Black stays neutral.
 
+Low-key scenes: auto exposure protects the highlights, so a dark room or a night scene can
+leave most of the frame near black. `shadow_lift_auto` measures the 10th percentile of the tone
+norm and, when it would land below Oklab L `shadow_floor_l`, raises the shadows by up to
+`shadow_lift_max_ev`. The gain fades out quadratically around `shadow_lift_pivot_ev`, so mid
+tones and highlights barely move and the ramp stays monotonic. Bright scenes are left untouched.
+
 Bright saturated light: `chroma_norm_luminance` drives the tone by luminance instead of the
 RMS of the channels, so a coloured light is as bright as white light of the same luminance.
 Colours that then exceed the display either keep their colour and get darker or, with
@@ -150,6 +156,10 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `display_white` | 1 | 0.5..1 | chroma: display-linear level of the brightest white (paper white) |
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
+| `shadow_lift_auto` | 0 | 0..1 | chroma: strength of the automatic shadow lift for low-key scenes |
+| `shadow_floor_l` | 0.115 | 0.03..0.3 | chroma: Oklab L the 10th percentile is raised to |
+| `shadow_lift_pivot_ev` | -2.5 | -6..0 | chroma: scene level (EV from mid grey) where the lift halves |
+| `shadow_lift_max_ev` | 2.5 | 0..2.8 | chroma: largest lift in stops |
 | `agx_inset` | 0.2 | 0..0.6 | agx: channel mixing before the curve |
 | `agx_outset` | 0.15 | 0..0.6 | agx: purity restored after the curve |
 | `agx_min_ev` | -10 | -16..-4 | agx: stops below mid grey mapped to black (white is `white_ev`) |

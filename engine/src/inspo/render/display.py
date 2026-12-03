@@ -178,6 +178,30 @@ def _fit_highlights(
     return dark + (bright - dark) * white
 
 
+def shadow_lift(norm: np.ndarray, curve: ToneCurve, params) -> np.ndarray:
+    """Per-pixel tone gain that raises the darkest tenth of the image to `shadow_floor_l`
+    (display Oklab L of a neutral) when it falls below it. The gain is 2^(lift / (1 + (x/p)^2))
+    with p at `shadow_lift_pivot_ev`: full in deep shadows, half at the pivot, gone a couple of
+    stops above it. x * gain stays increasing for lifts below 2 / ln 2 ~ 2.9 EV. Images whose
+    shadows are already above the floor are left alone."""
+    step = max(1, int(np.sqrt(norm.size / 250_000)))
+    x10 = float(np.percentile(norm[::step, ::step], 10))
+    target = params.shadow_floor_l**3 / params.display_white
+    if x10 <= 0.0 or float(curve(np.array([x10]))[0]) >= target:
+        return np.float32(1.0)
+    lo, hi = np.log2(x10), np.log2(curve.white_scene)
+    for _ in range(40):  # invert the curve at the target
+        mid = 0.5 * (lo + hi)
+        if float(curve(np.array([2.0**mid]))[0]) < target:
+            lo = mid
+        else:
+            hi = mid
+    pivot = SCENE_GREY * 2.0**params.shadow_lift_pivot_ev
+    lift = (0.5 * (lo + hi) - np.log2(x10)) * (1.0 + (x10 / pivot) ** 2)
+    lift = params.shadow_lift_auto * min(lift, params.shadow_lift_max_ev)
+    return np.exp2(lift / (1.0 + (norm / pivot) ** 2)).astype(np.float32)
+
+
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
@@ -203,7 +227,10 @@ def _chroma(ws, params):
         ratio = 1.0 + (ratio - 1.0) * (w @ sat_gain)[..., None]
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
         norm = norm * np.exp2((w @ light_ev) * sat)[..., None]
-    t = _curve(params)(norm)
+    curve = _curve(params)
+    if params.shadow_lift_auto > 0.0:
+        norm = norm * shadow_lift(norm, curve, params)
+    t = curve(norm)
     # purity falls towards white as the tone approaches display white
     keep = 1.0 - params.chroma_path_strength * t**params.chroma_path_power
     ratio = 1.0 + (ratio - 1.0) * keep

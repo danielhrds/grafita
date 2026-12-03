@@ -137,6 +137,16 @@ SPECS: dict[str, Spec] = {
     "display_white": Spec(
         1.0, 0.5, 1.0, "chroma: display-linear level of the brightest white (paper white)"
     ),
+    "shadow_lift_auto": Spec(
+        0.0, 0.0, 1.0, "chroma: strength of the automatic lift of the darkest tenth to the floor"
+    ),
+    "shadow_floor_l": Spec(
+        0.115, 0.03, 0.3, "chroma: display Oklab L the darkest tenth of the image is lifted to"
+    ),
+    "shadow_lift_pivot_ev": Spec(
+        -2.5, -6.0, 0.0, "chroma: scene level (EV from mid grey) where the shadow lift halves"
+    ),
+    "shadow_lift_max_ev": Spec(2.5, 0.0, 2.8, "chroma: largest shadow lift, in EV"),
     "gamut_threshold": Spec(
         0.2, 0.0, 0.5, "chroma, agx: channel ratio below which colours are compressed into gamut"
     ),
@@ -177,6 +187,10 @@ class RenderParams:
     chroma_norm_luminance: float = SPECS["chroma_norm_luminance"].default
     chroma_highlight_white: float = SPECS["chroma_highlight_white"].default
     chroma_highlight_range: float = SPECS["chroma_highlight_range"].default
+    shadow_lift_auto: float = SPECS["shadow_lift_auto"].default
+    shadow_floor_l: float = SPECS["shadow_floor_l"].default
+    shadow_lift_pivot_ev: float = SPECS["shadow_lift_pivot_ev"].default
+    shadow_lift_max_ev: float = SPECS["shadow_lift_max_ev"].default
     gamut_threshold: float = SPECS["gamut_threshold"].default
     hue_sat_red: float = SPECS["hue_sat_red"].default
     hue_sat_yellow: float = SPECS["hue_sat_yellow"].default
