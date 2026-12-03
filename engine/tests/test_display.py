@@ -261,3 +261,19 @@ def test_vibrance_zero_is_identity():
     a, _ = _run("chroma", ws)
     b, _ = _run("chroma", ws, chroma_vibrance=0.0)
     np.testing.assert_array_equal(a, b)
+
+
+def test_vibrance_relative_to_cast_keeps_cast_coloured_surfaces():
+    from inspo.render.display import hue_weights, vibrance
+
+    rng = np.random.default_rng(10)
+    warm = np.array([1.15, 1.0, 0.8], np.float32)
+    ratio = np.broadcast_to(warm, (32, 32, 3)).copy()
+    ratio[:4, :4] = [0.9, 1.0, 1.12]
+    ratio *= rng.uniform(0.999, 1.001, ratio.shape).astype(np.float32)
+    ratio /= np.sqrt(np.mean(ratio**2, axis=-1, keepdims=True))
+    out = vibrance(ratio, 1.0, cast_weight=1.0)
+    np.testing.assert_allclose(out[10:, 10:], ratio[10:, 10:], atol=2e-3)
+    _, s_in = hue_weights(ratio[:4, :4] / ratio[20, 20])
+    _, s_out = hue_weights(out[:4, :4] / out[20, 20])
+    assert np.median(s_out / s_in) > 1.15

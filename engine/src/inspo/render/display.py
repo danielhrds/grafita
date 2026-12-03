@@ -202,13 +202,29 @@ def shadow_lift(norm: np.ndarray, curve: ToneCurve, params) -> np.ndarray:
     return np.exp2(lift / (1.0 + (norm / pivot) ** 2)).astype(np.float32)
 
 
-def vibrance(ratio: np.ndarray, amount: float) -> np.ndarray:
+def scene_cast(ratio: np.ndarray) -> np.ndarray:
+    """Median colour ratio of the frame, scaled to unit RMS: the colour of the light that
+    covers the whole scene."""
+    step = max(1, int(np.sqrt(ratio[..., 0].size / 250_000)))
+    cast = np.median(ratio[::step, ::step].reshape(-1, 3), axis=0)
+    cast = np.maximum(cast, 1e-3)
+    return (cast / np.sqrt(np.mean(cast**2))).astype(np.float32)
+
+
+def vibrance(ratio: np.ndarray, amount: float, cast_weight: float = 0.0) -> np.ndarray:
     """Purity gain 1 + amount * (1 - s)^2 for saturation weight s: faint colour casts gain
     the most, saturated colours almost nothing. The new purity s * gain keeps increasing with
-    s for amounts below 3, so the order of saturations is kept."""
-    _, sat = hue_weights(ratio)
+    s for amounts below 3, so the order of saturations is kept.
+
+    With cast_weight 1 purity is measured from the scene cast instead of from neutral: a
+    surface the colour of the overall light stays as it is, and only colours that differ
+    from it (a lamp tinting a wall under a different light) are pushed."""
+    cast = scene_cast(ratio) ** np.float32(cast_weight) if cast_weight > 0.0 else None
+    rel = ratio / cast if cast is not None else ratio
+    _, sat = hue_weights(rel)
     gain = 1.0 + np.float32(amount) * (1.0 - sat) ** 2
-    return 1.0 + (ratio - 1.0) * gain[..., None]
+    rel = 1.0 + (rel - 1.0) * gain[..., None]
+    return rel * cast if cast is not None else rel
 
 
 def _chroma(ws, params):
@@ -229,7 +245,7 @@ def _chroma(ws, params):
         ratio = 1.0 + (ratio - 1.0) * params.chroma_saturation
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
     if params.chroma_vibrance > 0.0:
-        ratio = vibrance(ratio, params.chroma_vibrance)
+        ratio = vibrance(ratio, params.chroma_vibrance, params.chroma_vibrance_cast)
         ratio = _desaturate_into_gamut(ratio, params.gamut_threshold)
     sat_gain, light_ev, shift = _hue_params(params)
     if np.any(sat_gain != 1.0) or np.any(light_ev != 0.0) or np.any(shift != 0.0):

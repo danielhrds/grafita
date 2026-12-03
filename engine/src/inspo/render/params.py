@@ -107,6 +107,9 @@ SPECS: dict[str, Spec] = {
     "chroma_vibrance": Spec(
         0.0, 0.0, 2.0, "chroma: extra purity for faint colours, little for saturated ones"
     ),
+    "chroma_vibrance_cast": Spec(
+        1.0, 0.0, 1.0, "chroma: vibrance measured from the scene cast (1) or from neutral (0)"
+    ),
     "hue_shift_red": Spec(
         0.0, -30.0, 30.0, "chroma: hue rotation in degrees around red (+ towards the next hue)"
     ),
@@ -209,6 +212,7 @@ class RenderParams:
     hue_light_magenta: float = SPECS["hue_light_magenta"].default
     chroma_saturation: float = SPECS["chroma_saturation"].default
     chroma_vibrance: float = SPECS["chroma_vibrance"].default
+    chroma_vibrance_cast: float = SPECS["chroma_vibrance_cast"].default
     hue_shift_red: float = SPECS["hue_shift_red"].default
     hue_shift_yellow: float = SPECS["hue_shift_yellow"].default
     hue_shift_green: float = SPECS["hue_shift_green"].default
