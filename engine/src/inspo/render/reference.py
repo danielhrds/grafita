@@ -76,10 +76,11 @@ def exposure(
 
 def neutral_response(levels: np.ndarray, params: RenderParams) -> np.ndarray:
     """Display Oklab L of neutral scene-linear levels through the display transform alone:
-    no grain, finish, light spill or image-dependent shadow lift."""
+    no grain, finish, light spill, highlight compression or image-dependent shadow lift."""
     p = replace(
         params,
         grain_amount=0.0,
+        highlight_compress=0.0,
         finish_mid_darken=0.0,
         finish_highlight_warmth=0.0,
         finish_saturation=1.0,

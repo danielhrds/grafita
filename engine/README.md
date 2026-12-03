@@ -11,6 +11,7 @@ DNG (JPEG XL or lossless JPEG)
   -> optional partial or fixed white balance (wb_adaptation, wb_fixed_kelvin) and white shift
      (wb_temperature, wb_tint)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
+  -> optional local compression of very bright regions (windows)
   -> display transform (reference, chroma, agx, aces2 or lut) into sRGB or Display P3
   -> finish (mid tones, highlight warmth, saturation, softening)
   -> grain
@@ -91,6 +92,19 @@ noise layer drawn at the grain's own resolution and scaled up. `grain_size` is i
 the strength at black and white relative to it. The grain is luminance only unless
 `grain_colour` adds independent noise per channel. The seed is taken from the image, so each
 photo has its own pattern and renders are repeatable. About 0.8 s for 24 MP.
+
+Highlight compression (`highlights.py`), on the exposed scene-linear input of the display
+transform, off by default: log2 luminance is split into a large-scale base and detail with a
+self-guided filter (computed at about 512 px, coefficients scaled back up, so the base follows
+edges such as a window frame and leaves no halo). Only the base is compressed, above
+`highlight_compress_ev` (EV above mid grey) and to at most `highlight_headroom_ev` above it
+(tanh); `highlight_detail` raises the contrast of detail where the base was squeezed, to see
+through the veil that lens flare lays over a window view. Pixels near the frame's per-channel
+maximum are moved towards neutral where compressed, so two clipped channels and a third just
+short do not come out as a yellow patch. The 3D film table reaches its paper white about 3-4 EV
+above mid grey, which bounds what can be shown: a window has to stay at least as bright as sunlit
+surfaces in the same frame (the compression is monotonic in the base), so its view sits in the
+shoulder of the curve and depends on the detail term.
 
 Finish (`finish.py`), on the display-encoded output before grain, all in Oklab and off by
 default: `finish_mid_darken` lowers lightness most at L 0.59 and less towards black and white
@@ -216,6 +230,12 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
 | `split_tone_protect` | 1 | 0..1 | chroma: how much saturated colours are spared the tints |
+| `highlight_compress` | 0 | 0..1 | strength of the local compression of bright regions |
+| `highlight_compress_ev` | 2 | 0..6 | level (EV above mid grey) where it starts |
+| `highlight_headroom_ev` | 1.5 | 0.25..4 | how far above the start bright regions may stay |
+| `highlight_detail` | 0 | 0..2 | extra contrast of detail inside compressed regions |
+| `highlight_compress_radius` | 0.03 | 0.005..0.2 | region size, fraction of the long side |
+| `highlight_compress_edge` | 0.5 | 0.05..3 | step (EV) treated as an edge rather than detail |
 | `finish_mid_darken` | 0 | 0..0.3 | Oklab L taken from the mid tones at the peak (L 0.59) |
 | `finish_highlight_warmth` | 0 | -0.06..0.06 | Oklab b added to highlights (L 0.55 to 0.85 and above) |
 | `finish_saturation` | 1 | 0..2 | scale of Oklab chroma |

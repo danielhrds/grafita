@@ -202,6 +202,24 @@ SPECS: dict[str, Spec] = {
     "grain_colour": Spec(
         0.0, 0.0, 1.0, "independent grain per channel on top of the luminance grain (0 = mono)"
     ),
+    "highlight_compress": Spec(
+        0.0, 0.0, 1.0, "local compression of bright regions before the display transform"
+    ),
+    "highlight_compress_ev": Spec(
+        2.0, 0.0, 6.0, "highlight compression: level (EV above mid grey) where it starts"
+    ),
+    "highlight_headroom_ev": Spec(
+        1.5, 0.25, 4.0, "highlight compression: how far above the start bright regions may stay"
+    ),
+    "highlight_compress_radius": Spec(
+        0.03, 0.005, 0.2, "highlight compression: size of a region, fraction of the long side"
+    ),
+    "highlight_compress_edge": Spec(
+        0.5, 0.05, 3.0, "highlight compression: step (EV) treated as an edge rather than detail"
+    ),
+    "highlight_detail": Spec(
+        0.0, 0.0, 2.0, "highlight compression: extra contrast of detail inside compressed regions"
+    ),
     "finish_mid_darken": Spec(
         0.0, 0.0, 0.3, "finish: Oklab L taken from the mid tones at the peak (L 0.59)"
     ),
@@ -311,6 +329,12 @@ class RenderParams:
     grain_shadows: float = SPECS["grain_shadows"].default
     grain_highlights: float = SPECS["grain_highlights"].default
     grain_colour: float = SPECS["grain_colour"].default
+    highlight_compress: float = SPECS["highlight_compress"].default
+    highlight_compress_ev: float = SPECS["highlight_compress_ev"].default
+    highlight_headroom_ev: float = SPECS["highlight_headroom_ev"].default
+    highlight_compress_radius: float = SPECS["highlight_compress_radius"].default
+    highlight_compress_edge: float = SPECS["highlight_compress_edge"].default
+    highlight_detail: float = SPECS["highlight_detail"].default
     finish_mid_darken: float = SPECS["finish_mid_darken"].default
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
     finish_saturation: float = SPECS["finish_saturation"].default
