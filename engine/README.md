@@ -93,6 +93,14 @@ the strength at black and white relative to it. The grain is luminance only unle
 `grain_colour` adds independent noise per channel. The seed is taken from the image, so each
 photo has its own pattern and renders are repeatable. About 0.8 s for 24 MP.
 
+Halation (`halation.py`), the first step on the exposed scene-linear input of any display
+transform, off by default. Each channel gets a blurred copy of itself added, `halation_amount`
+for red, `halation_tint` times that for green and nothing for blue, and the sum is divided by one
+plus the strength (spektrafilm's model), so flat areas keep their exact value and only bright
+light next to darkness gets a halo. The blur is three Gaussians, one per reflection off the film
+base, `halation_radius` times sqrt(k) of the long side wide, weights halving each time; the
+default radius is 65 um on a 35 mm frame. Wide blurs run on a reduced copy. About 2 s for 24 MP.
+
 Highlight compression (`highlights.py`), on the exposed scene-linear input of the display
 transform, off by default: log2 luminance is split into a large-scale base and detail with a
 self-guided filter (computed at about 512 px, coefficients scaled back up, so the base follows
@@ -261,6 +269,9 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `finish_saturation` | 1 | 0..2 | scale of Oklab chroma |
 | `finish_soften` | 0 | 0..1 | share of fine detail taken away |
 | `finish_soften_radius` | 3 | 0.5..12 | size of the softened detail, pixels of a 4000 px long side |
+| `halation_amount` | 0 | 0..0.5 | share of red light spread back around bright points |
+| `halation_radius` | 0.0019 | 0.0005..0.01 | width of the first reflection, fraction of the long side |
+| `halation_tint` | 0.3 | 0..1 | green strength relative to red (0 = pure red halo) |
 | `grain_amount` | 0 | 0..0.1 | grain standard deviation at mid tone, display-encoded units |
 | `grain_size` | 1.5 | 0.5..8 | grain size in pixels of a 4000 px long side |
 | `grain_shadows` | 0.4 | 0..1.5 | grain strength at black, relative to the midtones |

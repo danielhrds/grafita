@@ -191,6 +191,15 @@ SPECS: dict[str, Spec] = {
         "chroma: how much saturated colours are spared the shadow/highlight tints "
         "(1 = a fully saturated light gets none)",
     ),
+    "halation_amount": Spec(
+        0.0, 0.0, 0.5, "halation: share of red light spread back around bright points"
+    ),
+    "halation_radius": Spec(
+        0.0019, 0.0005, 0.01, "halation: width of the first reflection, fraction of the long side"
+    ),
+    "halation_tint": Spec(
+        0.3, 0.0, 1.0, "halation: green strength relative to red (0 = pure red halo)"
+    ),
     "grain_amount": Spec(
         0.0, 0.0, 0.1, "grain strength: standard deviation in display-encoded units at mid tone"
     ),
@@ -343,6 +352,9 @@ class RenderParams:
     highlight_tint_a: float = SPECS["highlight_tint_a"].default
     highlight_tint_b: float = SPECS["highlight_tint_b"].default
     split_tone_protect: float = SPECS["split_tone_protect"].default
+    halation_amount: float = SPECS["halation_amount"].default
+    halation_radius: float = SPECS["halation_radius"].default
+    halation_tint: float = SPECS["halation_tint"].default
     grain_amount: float = SPECS["grain_amount"].default
     grain_size: float = SPECS["grain_size"].default
     grain_shadows: float = SPECS["grain_shadows"].default
