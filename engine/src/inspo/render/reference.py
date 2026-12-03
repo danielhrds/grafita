@@ -5,16 +5,16 @@ built on and compared against, not the look. Display transforms live in ``displa
 """
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ..color.dng_matrix import CameraToXYZ, camera_to_xyz, cct_to_xy, partial_adaptation
-from ..color.spaces import XYZ_D50_TO_ACESCG
-from ..dng.reader import DngImage
+from ..color.spaces import XYZ_D50_TO_ACESCG, linear_to_oklab, srgb_eotf
+from ..dng.reader import DngImage, read_preview
 from .defects import remove_hot_pixels
 from .display import display_transform
-from .exposure import AutoExposure, auto_exposure
+from .exposure import AutoExposure, auto_exposure, phone_exposure_ev
 from .params import RenderParams
 from .pixels import apply_matrix, bin_pixels
 from .tone import SCENE_GREY
@@ -62,7 +62,37 @@ def exposure(
     and the manual compensation."""
     baseline = 2.0**img.metadata.baseline_exposure
     auto = auto_exposure(lin, cam.matrix[1], baseline, params)
-    return baseline * 2.0 ** (auto.ev + params.exposure_ev), auto
+    ev = auto.ev
+    if params.auto_follow_phone > 0.0 and img.metadata.has_preview:
+        preview = read_preview(img.metadata.path)
+        if preview is not None:
+            phone = phone_exposure_ev(
+                lin, cam.matrix[1], baseline, preview, lambda v: neutral_response(v, params)
+            )
+            ev += params.auto_follow_phone * (phone - ev)
+            auto = replace(auto, ev=ev, phone_ev=phone)
+    return baseline * 2.0 ** (ev + params.exposure_ev), auto
+
+
+def neutral_response(levels: np.ndarray, params: RenderParams) -> np.ndarray:
+    """Display Oklab L of neutral scene-linear levels through the display transform alone:
+    no grain, finish, light spill or image-dependent shadow lift."""
+    p = replace(
+        params,
+        grain_amount=0.0,
+        finish_mid_darken=0.0,
+        finish_highlight_warmth=0.0,
+        finish_saturation=1.0,
+        finish_soften=0.0,
+        glow_tint=0.0,
+        glow_bloom=0.0,
+        scene_neutralize=0.0,
+        shadow_lift_auto=0.0,
+    )
+    ramp = np.repeat(np.asarray(levels, np.float32)[None, :, None], 3, axis=-1)
+    out, _ = display_transform(ramp, p)
+    lab = linear_to_oklab(srgb_eotf(out).astype(np.float32), params.output_space)
+    return lab[0, :, 0]
 
 
 def scene_linear(img: DngImage, params: RenderParams, bin_factor: int = 1) -> np.ndarray:
@@ -108,6 +138,7 @@ def render(img: DngImage, params: RenderParams, bin_factor: int = 1) -> RenderRe
         "white_scene": SCENE_GREY * 2.0**params.white_ev,
         "auto_ev": auto.ev,
         "auto_raw_ev": auto.raw_ev,
+        "phone_ev": auto.phone_ev,
         "hot_pixels": float(hot),
     }
     return RenderResult(out, cam, scale, stats, timings)

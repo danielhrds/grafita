@@ -12,6 +12,7 @@ DNG (JPEG XL or lossless JPEG)
      (wb_temperature, wb_tint)
   -> ACEScg working space, BaselineExposure + auto exposure + exposure_ev
   -> display transform (reference, chroma, agx, aces2 or lut) into sRGB or Display P3
+  -> finish (mid tones, highlight warmth, saturation, softening)
   -> grain
   -> sRGB transfer function
 ```
@@ -22,6 +23,15 @@ percentile and the log-average of scene luminance, is moved to `auto_key`, withi
 `auto_max_boost_ev` / `auto_max_cut_ev`. The defaults were fitted to the exposure of the
 embedded Samsung JPEGs over the test set (residual spread about 0.6 EV, very dark scenes
 excluded); the limits keep those scenes dark instead of lifting them to daylight.
+
+No single statistic separates a bright window in a lit room from a lamp in a dark one: on the
+2026-12-03 set the auto exposure is up to 3.4 EV away from the phone's own rendering (spread
+1.35 EV), and the best fixed anchor still leaves 0.95 EV. `auto_follow_phone` uses the decision
+the camera already made instead: the exposure moves towards the one that gives our rendering
+the median Oklab lightness of the embedded preview. A neutral ramp through the display transform
+in use (without finish, grain or image-dependent stages) maps the target lightness back to a
+scene level, so the photo is not rendered twice. Medians land within 0.005 L of the preview; the
+step costs 0.3-0.6 s, almost all of it decoding the preview.
 
 Long exposures can show hot photosites. Because LinearRaw data is already demosaiced and
 sharpened, each one is a 2-3 pixel spot with a dark ring; spots far above both the local
@@ -81,6 +91,14 @@ noise layer drawn at the grain's own resolution and scaled up. `grain_size` is i
 the strength at black and white relative to it. The grain is luminance only unless
 `grain_colour` adds independent noise per channel. The seed is taken from the image, so each
 photo has its own pattern and renders are repeatable. About 0.8 s for 24 MP.
+
+Finish (`finish.py`), on the display-encoded output before grain, all in Oklab and off by
+default: `finish_mid_darken` lowers lightness most at L 0.59 and less towards black and white
+(L - d L^2.6 (1 - L)^1.8, scaled to peak at d), keeping a/b so darker colours read denser;
+`finish_highlight_warmth` adds Oklab b from L 0.55, fully from L 0.85; `finish_saturation`
+scales a/b; `finish_soften` removes a share of the detail below `finish_soften_radius` (pixels
+of a 4000 px side). The curve shape was fitted to the quantile-matched tone transfer between 18
+pairs of the same scene rendered by a phone and by a film-look camera app.
 
 Light spill (`glow.py`): pixels more than `glow_threshold_ev` above mid grey act as light
 sources; clipped pixels, which highlight reconstruction leaves all one exact colour, are left out
@@ -168,6 +186,7 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `auto_highlight_weight` | 0.7 | 0..1 | weight of the 99th percentile against the log-average |
 | `auto_max_boost_ev` | 3 | 0..8 | largest brightening applied by auto exposure |
 | `auto_max_cut_ev` | 3 | 0..8 | largest darkening applied by auto exposure |
+| `auto_follow_phone` | 0 | 0..1 | how far the exposure follows the median lightness of the embedded camera preview |
 | `hot_pixel_sigma` | 40 | 0..200 | hot pixel threshold above background, in noise units (0 = off) |
 | `hot_pixel_ratio` | 8 | 2..50 | hot pixel threshold as a multiple of the background |
 | `hot_pixel_min_exposure_s` | 1 | 0..30 | shortest exposure where hot pixels are repaired |
@@ -197,6 +216,11 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `shadow_tint_a`, `shadow_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to shadows (a: + magenta, - green; b: + yellow, - blue) |
 | `highlight_tint_a`, `highlight_tint_b` | 0 | -5..5 | chroma: Oklab a/b x100 added to highlights |
 | `split_tone_protect` | 1 | 0..1 | chroma: how much saturated colours are spared the tints |
+| `finish_mid_darken` | 0 | 0..0.3 | Oklab L taken from the mid tones at the peak (L 0.59) |
+| `finish_highlight_warmth` | 0 | -0.06..0.06 | Oklab b added to highlights (L 0.55 to 0.85 and above) |
+| `finish_saturation` | 1 | 0..2 | scale of Oklab chroma |
+| `finish_soften` | 0 | 0..1 | share of fine detail taken away |
+| `finish_soften_radius` | 3 | 0.5..12 | size of the softened detail, pixels of a 4000 px long side |
 | `grain_amount` | 0 | 0..0.1 | grain standard deviation at mid tone, display-encoded units |
 | `grain_size` | 1.5 | 0.5..8 | grain size in pixels of a 4000 px long side |
 | `grain_shadows` | 0.4 | 0..1.5 | grain strength at black, relative to the midtones |

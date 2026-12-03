@@ -19,6 +19,7 @@ Each transform is one way of mapping unbounded scene light into a display cube:
   before the table.
 
 All take the same exposed scene-linear input, so differences come from the transform alone.
+The finishing adjustments (``finish``) and grain run on the output of any of them.
 """
 
 from functools import cache
@@ -26,7 +27,14 @@ from functools import cache
 import colour
 import numpy as np
 
-from ..color.spaces import OUTPUT_SPACES, srgb_oetf
+from ..color.spaces import (
+    OUTPUT_SPACE_NAMES,
+    OUTPUT_SPACES,
+    linear_to_oklab,
+    oklab_to_linear,
+    srgb_oetf,
+)
+from .finish import finish
 from .glow import light_spill
 from .grain import add_grain
 from .lut import apply_lut, load_lut
@@ -39,7 +47,7 @@ def display_transform(ws: np.ndarray, params) -> tuple[np.ndarray, dict[str, flo
     """`ws` is exposed scene-linear ACEScg (H, W, 3). Returns encoded RGB in [0, 1] and stats."""
     fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2, "lut": _lut}
     out, stats = fn[params.display_transform](ws, params)
-    return add_grain(out, params), stats
+    return add_grain(finish(out, params), params), stats
 
 
 def _curve(params) -> ToneCurve:
@@ -110,28 +118,6 @@ def rotate_hue(ratio: np.ndarray, angle: np.ndarray) -> np.ndarray:
     )
 
 
-_OKLAB_M1 = np.array(
-    [
-        [0.8189330101, 0.3618667424, -0.1288597137],
-        [0.0329845436, 0.9293118715, 0.0361456387],
-        [0.0482003018, 0.2643662691, 0.6338517070],
-    ]
-)
-_OKLAB_M2 = np.array(
-    [
-        [0.2104542553, 0.7936177850, -0.0040720468],
-        [1.9779984951, -2.4285922050, 0.4505937099],
-        [0.0259040371, 0.7827717662, -0.8086757660],
-    ]
-)
-
-
-@cache
-def _oklab_matrices(output_space: str) -> tuple[np.ndarray, np.ndarray]:
-    to_lms = _OKLAB_M1 @ colour.RGB_COLOURSPACES[_OUT_NAMES[output_space]].matrix_RGB_to_XYZ
-    return to_lms.astype(np.float32), np.linalg.inv(to_lms).astype(np.float32)
-
-
 def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
     s = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
     return s * s * (3.0 - 2.0 * s)
@@ -143,8 +129,7 @@ def split_tone(
     """Adds fixed Oklab (a, b) offsets to shadows and highlights of display-linear RGB.
     Shadows are L 0.05..0.6 (fading in from black, out by mid tones), highlights L 0.55..0.85
     and above. Offsets are in Oklab units x100. amount (0..1 per pixel) scales both."""
-    to_lms, from_lms = _oklab_matrices(output_space)
-    lab = np.cbrt(np.maximum(lin, 0.0) @ to_lms.T) @ _OKLAB_M2.T.astype(np.float32)
+    lab = linear_to_oklab(lin, output_space)
     lum = lab[..., 0]
     w_sh = _smoothstep(0.05, 0.2, lum) * (1.0 - _smoothstep(0.35, 0.6, lum))
     w_hi = _smoothstep(0.55, 0.85, lum)
@@ -152,8 +137,7 @@ def split_tone(
         w_sh, w_hi = w_sh * amount, w_hi * amount
     for i in (0, 1):
         lab[..., 1 + i] += (shadow[i] * w_sh + highlight[i] * w_hi) / 100.0
-    lms = (lab @ np.linalg.inv(_OKLAB_M2).T.astype(np.float32)) ** 3
-    return lms @ from_lms.T
+    return oklab_to_linear(lab, output_space)
 
 
 def _desaturate_into_gamut(ratio: np.ndarray, threshold: float) -> np.ndarray:
@@ -320,7 +304,7 @@ def _agx_matrices(inset: float, outset: float, output_space: str):
 
 
 DISPLAY_GAMMA = 2.4
-_OUT_NAMES = {"srgb": "sRGB", "display-p3": "Display P3"}
+_OUT_NAMES = OUTPUT_SPACE_NAMES
 
 
 def fit_to_gamut(lin: np.ndarray, output_space: str, threshold: float) -> np.ndarray:

@@ -5,6 +5,8 @@ The DNG profile connection space is CIE XYZ with a D50 white. Our working space 
 white-point changes use the Bradford transform, as the DNG spec does.
 """
 
+from functools import cache
+
 import colour
 import numpy as np
 
@@ -47,6 +49,41 @@ OUTPUT_SPACES = {
     "srgb": _rgb_to_rgb("ACEScg", "sRGB"),
     "display-p3": _rgb_to_rgb("ACEScg", "Display P3"),
 }
+OUTPUT_SPACE_NAMES = {"srgb": "sRGB", "display-p3": "Display P3"}
+
+OKLAB_M1 = np.array(
+    [
+        [0.8189330101, 0.3618667424, -0.1288597137],
+        [0.0329845436, 0.9293118715, 0.0361456387],
+        [0.0482003018, 0.2643662691, 0.6338517070],
+    ]
+)
+OKLAB_M2 = np.array(
+    [
+        [0.2104542553, 0.7936177850, -0.0040720468],
+        [1.9779984951, -2.4285922050, 0.4505937099],
+        [0.0259040371, 0.7827717662, -0.8086757660],
+    ]
+)
+
+
+@cache
+def oklab_matrices(output_space: str) -> tuple[np.ndarray, np.ndarray]:
+    """Display-linear RGB of an output space to Oklab LMS (before the cube root), and back."""
+    space = colour.RGB_COLOURSPACES[OUTPUT_SPACE_NAMES[output_space]]
+    to_lms = OKLAB_M1 @ space.matrix_RGB_to_XYZ
+    return to_lms.astype(np.float32), np.linalg.inv(to_lms).astype(np.float32)
+
+
+def linear_to_oklab(lin: np.ndarray, output_space: str) -> np.ndarray:
+    to_lms, _ = oklab_matrices(output_space)
+    return np.cbrt(np.maximum(lin, 0.0) @ to_lms.T) @ OKLAB_M2.T.astype(np.float32)
+
+
+def oklab_to_linear(lab: np.ndarray, output_space: str) -> np.ndarray:
+    _, from_lms = oklab_matrices(output_space)
+    lms = (lab @ np.linalg.inv(OKLAB_M2).T.astype(np.float32)) ** 3
+    return lms @ from_lms.T
 
 
 def srgb_oetf(x: np.ndarray) -> np.ndarray:

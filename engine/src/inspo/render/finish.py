@@ -1,0 +1,72 @@
+"""Finishing adjustments on the display-encoded image, after the display transform and before
+grain. All work in Oklab of the output space and are off at their defaults.
+
+- ``finish_mid_darken``: lowers lightness by this much at its peak (L 0.59), less towards
+  black and white: L' = L - d * B(L), B(L) = L^2.6 (1 - L)^1.8 scaled to peak at 1. The
+  shape is fitted to the tone transfer (quantile matched) between 18 pairs of the same scene
+  rendered by a phone and by a film-look app: L 0.3 falls about 0.07, L 0.6 about 0.16, L 0.9
+  about 0.04. Chroma (a, b) is kept, so darker colours read denser.
+- ``finish_highlight_warmth``: adds this much Oklab b above L 0.55, fully from L 0.85.
+- ``finish_saturation``: scales Oklab (a, b).
+- ``finish_soften``: takes away this share of the detail finer than ``finish_soften_radius``
+  (a blur sigma in pixels of a 4000 px long side, scaled with the frame).
+"""
+
+import numpy as np
+
+from ..color.spaces import linear_to_oklab, oklab_to_linear, srgb_eotf, srgb_oetf
+from .glow import gaussian_blur
+
+REFERENCE_SIDE = 4000.0
+_MID_C, _MID_B = 2.6, 1.8
+_MID_PEAK = _MID_C / (_MID_C + _MID_B)
+_MID_NORM = 1.0 / (_MID_PEAK**_MID_C * (1.0 - _MID_PEAK) ** _MID_B)
+
+
+def mid_darken_shape(lum: np.ndarray) -> np.ndarray:
+    t = np.clip(lum, 0.0, 1.0)
+    return _MID_NORM * t**_MID_C * (1.0 - t) ** _MID_B
+
+
+def finish_active(params) -> bool:
+    return (
+        params.finish_mid_darken > 0.0
+        or params.finish_highlight_warmth != 0.0
+        or params.finish_saturation != 1.0
+        or params.finish_soften > 0.0
+    )
+
+
+def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def finish(img: np.ndarray, params) -> np.ndarray:
+    """`img` is display-encoded RGB in [0, 1] (H, W, 3) in params.output_space."""
+    if not finish_active(params):
+        return img
+    out = img
+    if params.finish_soften > 0.0:
+        sigma = params.finish_soften_radius * max(img.shape[:2]) / REFERENCE_SIDE
+        if sigma >= 0.3:
+            blur = gaussian_blur(np.ascontiguousarray(img, np.float32), sigma)
+            out = img + np.float32(params.finish_soften) * (blur - img)
+    if (
+        params.finish_mid_darken > 0.0
+        or params.finish_highlight_warmth != 0.0
+        or params.finish_saturation != 1.0
+    ):
+        lab = linear_to_oklab(
+            srgb_eotf(np.clip(out, 0.0, 1.0)).astype(np.float32), params.output_space
+        )
+        lum = lab[..., 0]
+        if params.finish_saturation != 1.0:
+            lab[..., 1:] *= np.float32(params.finish_saturation)
+        if params.finish_highlight_warmth != 0.0:
+            lab[..., 2] += np.float32(params.finish_highlight_warmth) * _smoothstep(0.55, 0.85, lum)
+        if params.finish_mid_darken > 0.0:
+            lab[..., 0] = lum - np.float32(params.finish_mid_darken) * mid_darken_shape(lum)
+        lin = oklab_to_linear(lab, params.output_space)
+        out = srgb_oetf(np.clip(lin, 0.0, 1.0)).astype(np.float32)
+    return np.clip(out, 0.0, 1.0)

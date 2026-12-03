@@ -8,12 +8,18 @@ and the exposure moves the anchor to `auto_key`. Anchoring mostly on the highlig
 scenes from clipping and lifts flat, dark-looking files; the log-average term stops a few small
 light sources from dictating the whole exposure. The correction is limited to
 [-auto_max_cut_ev, +auto_max_boost_ev] so that scenes that are really dark stay dark.
+
+A single statistic cannot tell a bright window in a lit room from a lamp in a dark one, and the
+camera already decided how the scene should look when it rendered its own preview. With
+`auto_follow_phone` the correction moves towards the one that gives our rendering the median
+lightness of that preview (`phone_exposure_ev`).
 """
 
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..color.spaces import linear_to_oklab, srgb_eotf
 from .pixels import bin_pixels
 
 STAT_WIDTH = 1000  # luminance statistics are taken on an image about this wide
@@ -25,6 +31,7 @@ class AutoExposure:
     ev: float  # correction applied on top of BaselineExposure (already scaled by strength)
     raw_ev: float  # unclamped correction before strength
     anchor: float  # anchor luminance before the correction
+    phone_ev: float = float("nan")  # correction that matches the camera's own rendering
 
 
 def luminance(lin: np.ndarray, y_row: np.ndarray) -> np.ndarray:
@@ -52,3 +59,31 @@ def auto_exposure(
     raw_ev = float(np.log2(params.auto_key / anchor))
     ev = float(np.clip(raw_ev, -params.auto_max_cut_ev, params.auto_max_boost_ev))
     return AutoExposure(ev * params.auto_exposure, raw_ev, anchor)
+
+
+PHONE_STAT_WIDTH = 500
+_RAMP_EV = (-12.0, 10.0)
+
+
+def median_lightness(encoded: np.ndarray, output_space: str) -> float:
+    """Median Oklab L of display-encoded RGB."""
+    lab = linear_to_oklab(srgb_eotf(encoded).astype(np.float32), output_space)
+    return float(np.median(lab[..., 0]))
+
+
+def phone_exposure_ev(
+    lin: np.ndarray, y_row: np.ndarray, baseline_scale: float, preview: np.ndarray, respond
+) -> float:
+    """EV on top of BaselineExposure that brings the median lightness of our rendering to the
+    preview's. `preview` is the camera's 8-bit rendering (Display P3); `respond(levels)` maps
+    neutral scene-linear levels to display Oklab L through the display transform in use. The
+    median of a monotonic response is the response of the median, so one neutral ramp gives
+    the answer without rendering the photo."""
+    step = max(1, preview.shape[1] // PHONE_STAT_WIDTH)
+    target = median_lightness(preview[::step, ::step].astype(np.float32) / 255.0, "display-p3")
+    small = bin_pixels(lin, max(1, lin.shape[1] // STAT_WIDTH))
+    y_med = float(np.median(luminance(small, y_row))) * baseline_scale
+    levels = 0.18 * 2.0 ** np.linspace(*_RAMP_EV, 512)
+    lum = np.maximum.accumulate(respond(levels))
+    level = float(np.interp(target, lum, levels))
+    return float(np.clip(np.log2(level / max(y_med, 1e-9)), -6.0, 6.0))

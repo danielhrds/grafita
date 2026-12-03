@@ -1,0 +1,78 @@
+from dataclasses import replace
+
+import numpy as np
+
+from inspo.color.spaces import linear_to_oklab, srgb_eotf, srgb_oetf
+from inspo.render.exposure import median_lightness, phone_exposure_ev
+from inspo.render.finish import finish, mid_darken_shape
+from inspo.render.params import SPECS, RenderParams
+
+
+def _lab(img):
+    return linear_to_oklab(srgb_eotf(img).astype(np.float32), "srgb")
+
+
+def _grey(lum, shape=(8, 8)):
+    """Encoded sRGB grey with the given Oklab L (neutral: Y = L^3)."""
+    return np.full((*shape, 3), srgb_oetf(np.float32(lum) ** 3), np.float32)
+
+
+def test_defaults_leave_image_untouched():
+    img = np.random.default_rng(0).random((16, 16, 3), dtype=np.float32)
+    assert finish(img, RenderParams()) is img
+
+
+def test_mid_darken_shape_peaks_in_the_mids_and_is_monotonic():
+    t = np.linspace(0.0, 1.0, 2001)
+    b = mid_darken_shape(t)
+    assert b[0] == 0.0 and b[-1] == 0.0
+    assert abs(b.max() - 1.0) < 1e-3
+    assert 0.55 < t[np.argmax(b)] < 0.6
+    d = SPECS["finish_mid_darken"].hi
+    assert np.all(np.diff(t - d * b) > 0.0)  # tone order is kept at the strongest setting
+
+
+def test_mid_darken_moves_mids_more_than_ends():
+    p = RenderParams(finish_mid_darken=0.15)
+    drop = {L: L - _lab(finish(_grey(L), p))[0, 0, 0] for L in (0.13, 0.57, 0.9)}
+    assert abs(drop[0.57] - 0.15) < 0.005
+    assert drop[0.13] < 0.05 and drop[0.9] < 0.07
+
+
+def test_highlight_warmth_only_in_highlights():
+    p = RenderParams(finish_highlight_warmth=0.03)
+    dark, bright = _lab(finish(_grey(0.3), p)), _lab(finish(_grey(0.92), p))
+    assert abs(dark[0, 0, 2]) < 1e-3
+    assert abs(bright[0, 0, 2] - 0.03) < 0.003
+
+
+def test_saturation_zero_is_neutral():
+    img = np.random.default_rng(1).random((16, 16, 3), dtype=np.float32) * 0.8 + 0.1
+    lab = _lab(finish(img, RenderParams(finish_saturation=0.0)))
+    assert np.abs(lab[..., 1:]).max() < 3e-3
+
+
+def test_soften_removes_fine_detail():
+    rng = np.random.default_rng(2)
+    img = np.clip(0.5 + 0.1 * rng.standard_normal((400, 400, 1)), 0, 1).repeat(3, -1)
+    img = img.astype(np.float32)
+    out = finish(img, RenderParams(finish_soften=0.5, finish_soften_radius=12.0))
+    assert out.std() < 0.7 * img.std()
+    assert abs(out.mean() - img.mean()) < 2e-3
+
+
+def test_phone_exposure_matches_preview_median():
+    # neutral response of a display transform that is plain Oklab: L = cbrt(Y)
+    def respond(levels):
+        return np.cbrt(levels)
+
+    lin = np.full((20, 30, 3), 0.02, np.float32)
+    preview = np.full((40, 60, 3), 128, np.uint8)
+    target = median_lightness(preview.astype(np.float32) / 255.0, "display-p3")
+    ev = phone_exposure_ev(lin, np.array([0.0, 1.0, 0.0]), 2.0, preview, respond)
+    assert abs(np.cbrt(0.02 * 2.0 * 2.0**ev) - target) < 2e-3
+
+
+def test_follow_phone_is_off_by_default():
+    assert RenderParams().auto_follow_phone == 0.0
+    replace(RenderParams(), auto_follow_phone=1.0)

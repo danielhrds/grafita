@@ -28,6 +28,13 @@ SPECS: dict[str, Spec] = {
     ),
     "auto_max_boost_ev": Spec(3.0, 0.0, 8.0, "largest brightening the auto exposure may apply"),
     "auto_max_cut_ev": Spec(3.0, 0.0, 8.0, "largest darkening the auto exposure may apply"),
+    "auto_follow_phone": Spec(
+        0.0,
+        0.0,
+        1.0,
+        "how far the exposure follows the camera's own rendering (median lightness of the "
+        "embedded preview) instead of the automatic exposure",
+    ),
     "hot_pixel_sigma": Spec(
         40.0, 0.0, 200.0, "hot pixel threshold above the background, in noise units (0 = off)"
     ),
@@ -195,6 +202,17 @@ SPECS: dict[str, Spec] = {
     "grain_colour": Spec(
         0.0, 0.0, 1.0, "independent grain per channel on top of the luminance grain (0 = mono)"
     ),
+    "finish_mid_darken": Spec(
+        0.0, 0.0, 0.3, "finish: Oklab L taken from the mid tones at the peak (L 0.59)"
+    ),
+    "finish_highlight_warmth": Spec(
+        0.0, -0.06, 0.06, "finish: Oklab b added to highlights (L 0.55 to 0.85 and above)"
+    ),
+    "finish_saturation": Spec(1.0, 0.0, 2.0, "finish: scale of Oklab chroma"),
+    "finish_soften": Spec(0.0, 0.0, 1.0, "finish: share of fine detail taken away"),
+    "finish_soften_radius": Spec(
+        3.0, 0.5, 12.0, "finish: size of the detail softened, in pixels of a 4000 px side"
+    ),
     "display_white": Spec(
         1.0, 0.5, 1.0, "chroma: display-linear level of the brightest white (paper white)"
     ),
@@ -233,6 +251,7 @@ class RenderParams:
     auto_highlight_weight: float = SPECS["auto_highlight_weight"].default
     auto_max_boost_ev: float = SPECS["auto_max_boost_ev"].default
     auto_max_cut_ev: float = SPECS["auto_max_cut_ev"].default
+    auto_follow_phone: float = SPECS["auto_follow_phone"].default
     hot_pixel_sigma: float = SPECS["hot_pixel_sigma"].default
     hot_pixel_ratio: float = SPECS["hot_pixel_ratio"].default
     hot_pixel_min_exposure_s: float = SPECS["hot_pixel_min_exposure_s"].default
@@ -292,6 +311,11 @@ class RenderParams:
     grain_shadows: float = SPECS["grain_shadows"].default
     grain_highlights: float = SPECS["grain_highlights"].default
     grain_colour: float = SPECS["grain_colour"].default
+    finish_mid_darken: float = SPECS["finish_mid_darken"].default
+    finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
+    finish_saturation: float = SPECS["finish_saturation"].default
+    finish_soften: float = SPECS["finish_soften"].default
+    finish_soften_radius: float = SPECS["finish_soften_radius"].default
     display_white: float = SPECS["display_white"].default
     agx_inset: float = SPECS["agx_inset"].default
     agx_outset: float = SPECS["agx_outset"].default
