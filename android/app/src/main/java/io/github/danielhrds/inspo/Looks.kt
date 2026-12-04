@@ -117,6 +117,8 @@ class Breakdown(
     val value: Float,
 ) {
     val clipped get() = abs(raw - value) > 1e-6f
+    /** where the control rests without manual changes: the preset plus the sets that count */
+    val base get() = raw - manual
     val counted get() = sets.count { it.third }
 }
 

@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.ActiveSet
 import io.github.danielhrds.inspo.EditState
@@ -64,9 +66,9 @@ class EditorUi(val store: LookStore) {
         .also { it.restoreLayers(store.layers, sets) }
     var panel by mutableStateOf(Panel.None)
     var panelKey by mutableStateOf("halation_amount")
-    var section by mutableIntStateOf(0)
     var advanced by mutableStateOf(false)
-    var openStage by mutableStateOf<String?>("light")
+    /** the control the panel shows; its section or stage follows from it */
+    var selected by mutableStateOf("exposure_ev")
     var fullscreen by mutableStateOf(false)
     /** the preset a dialog is about: to switch to, rename or delete */
     var target by mutableStateOf<Preset?>(null)
@@ -131,6 +133,13 @@ private fun ColumnScope.InfoContent(key: String, edit: EditState, close: () -> U
         Divider()
         Effect(Icons.arrowDown, "Descer", t.down)
     }
+    if (t.example.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SectionLabel("Na prática")
+        Txt(t.example, Ty.body)
+    }
+    if (spec.atOpen) Notice(Icons.info,
+        "Este controle é usado quando a foto é aberta. Ao soltar o slider, a foto é reaberta, o que leva menos de um segundo.",
+        Palette.canvas, Palette.inkSoft)
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Pair("Preset", formatValue(spec, edit.preset.values.getValue(key)))
             .let { (a, b) -> Labeled(a, b) }
@@ -229,70 +238,69 @@ private fun Notice(icon: androidx.compose.ui.graphics.vector.ImageVector, text: 
 private fun ColumnScope.SetsContent(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Unit, close: () -> Unit) {
     SheetHeader("Sets", close)
     Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionLabel("Ativos")
-        if (edit.active.isEmpty()) Txt("Nenhum set aplicado.", Ty.helper)
-        for (a in edit.active.toList()) ActiveCard(ui, edit, a, onDrag)
-        val saved = ui.sets.filter { s -> edit.active.none { it.set.id == s.id } }
-        if (saved.isNotEmpty()) SectionLabel("Salvos", Modifier.padding(top = 4.dp))
-        for (s in saved) Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, Palette.line, RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Txt(s.name, Ty.labelStrong)
-                if (s.description.isNotEmpty()) Txt(s.description, Ty.helper)
-            }
-            Chip("Aplicar", { edit.active.add(ActiveSet(s, 1f, true)) }, background = Palette.accentSoft, color = Palette.accentDeep)
-        }
+        if (ui.sets.isEmpty()) Txt("Nenhum set salvo ainda.", Ty.helper)
+        for (s in ui.sets) SetCard(ui, edit, s, onDrag)
     }
     PrimaryButton("Criar set", { ui.panel = Panel.SetCreate }, Modifier.fillMaxWidth(), height = 52.dp)
 }
 
+/** A saved set: switched on, it is applied over the preset at its intensity. */
 @Composable
-private fun ActiveCard(ui: EditorUi, edit: EditState, a: ActiveSet, onDrag: (Boolean) -> Unit) {
+private fun SetCard(ui: EditorUi, edit: EditState, set: LookSet, onDrag: (Boolean) -> Unit) {
+    val a = edit.active.firstOrNull { it.set.id == set.id }
+    val on = a?.enabled == true
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, Palette.line, RoundedCornerShape(18.dp))
-            .background(if (a.enabled) Palette.surface else Palette.canvas)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .border(if (on) 1.5.dp else 1.dp, if (on) Palette.accentMid else Palette.line, RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Txt(a.set.name, Ty.labelStrong)
-                if (a.set.description.isNotEmpty()) Txt(a.set.description, Ty.helper)
+                Txt(set.name, Ty.labelStrong)
+                if (set.description.isNotEmpty()) Txt(set.description, Ty.helper)
             }
-            Toggle(a.enabled, { a.enabled = it }, "Ligar ou desligar ${a.set.name}")
-            RoundIcon(Icons.more, "Mais opções", { ui.menuFor = if (ui.menuFor == a.set.id) null else a.set.id },
+            Toggle(on, { v ->
+                if (a == null) edit.active.add(ActiveSet(set, 1f, true)) else a.enabled = v
+            }, "Ligar ou desligar ${set.name}")
+            RoundIcon(Icons.more, "Mais opções", { ui.menuFor = if (ui.menuFor == set.id) null else set.id },
                 background = Color.Transparent, tint = Palette.muted, size = 36.dp)
         }
-        if (ui.menuFor == a.set.id) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("Tirar desta edição", { edit.active.remove(a); ui.menuFor = null })
+        if (ui.menuFor == set.id) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("Apagar set", {
-                edit.active.remove(a)
-                ui.store.deleteSet(a.set.id)
+                a?.let { edit.active.remove(it) }
+                ui.store.deleteSet(set.id)
                 ui.reload()
                 ui.menuFor = null
             }, color = Palette.danger)
         }
-        Row(Modifier.padding(top = 12.dp).height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("Intensidade", Ty.label, Modifier.weight(1f))
-            Txt(pct(a.amount), Ty.value, color = Palette.accent)
+        if (on && a != null) {
+            Row(Modifier.padding(top = 12.dp).height(30.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt("Intensidade", Ty.label, Modifier.weight(1f))
+                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                    if (abs(a.amount - 1f) > 1e-6f) Box(
+                        Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Voltar a intensidade a 100 %" }
+                            .tap { a.amount = 1f },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
+                }
+                Txt(pct(a.amount), Ty.value, color = Palette.accent)
+            }
+            ValueSlider(
+                a.amount * 100f, 0f, 150f, { a.amount = (it / 5f).roundToInt() * 5f / 100f },
+                mark = 100f, bipolar = false,
+                onStart = { onDrag(true) }, onEnd = { onDrag(false) }, description = "Intensidade de ${set.name}",
+            )
+            Txt("100 % aplica o set como foi salvo.", Ty.helper)
         }
-        ValueSlider(
-            a.amount * 100f, 0f, 150f, { a.amount = (it / 5f).roundToInt() * 5f / 100f },
-            mark = 100f, bipolar = false,
-            onStart = { onDrag(true) }, onEnd = { onDrag(false) }, description = "Intensidade de ${a.set.name}",
-        )
-        Txt("100 % aplica o set como foi salvo.", Ty.helper)
         // one row per control: wrapped "a · b · c" runs leave ragged gaps
         Column(
             Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.canvas)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            for ((k, d) in a.set.offsets) Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+            val amount = if (on && a != null) a.amount else 1f
+            for ((k, d) in set.offsets) Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(textOf(k).label, Ty.label, Modifier.weight(1f), color = Palette.inkSoft, maxLines = 1)
-                Txt(signed(Specs[k], d * a.amount), Ty.value)
+                Txt(signed(Specs[k], d * amount), Ty.value, color = if (on) Palette.ink else Palette.muted)
             }
         }
     }

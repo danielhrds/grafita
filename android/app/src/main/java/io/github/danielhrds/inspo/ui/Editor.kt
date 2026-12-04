@@ -27,7 +27,18 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -360,74 +371,121 @@ private fun CircleAction(icon: ImageVector, description: String, onClick: () -> 
     }
 }
 
+/** The advanced panel's groups: the core's stages, each with its controls. */
+private val STAGE_KEYS = STAGES.map { (stage, title) -> title to Specs.all.filter { it.stage == stage }.map { it.key } }
+
+private val CardLabel = Ty.label.copy(fontSize = 13.sp, lineHeight = 16.sp, color = Palette.ink)
+
+/** Scrolls so the item sits in the middle of the row, as far as the ends allow. */
+private suspend fun LazyListState.center(index: Int) {
+    if (index < 0) return
+    if (layoutInfo.visibleItemsInfo.none { it.index == index }) scrollToItem(index)
+    val info = layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return
+    animateScrollBy(item.offset + item.size / 2f - (info.viewportStartOffset + info.viewportEndOffset) / 2f)
+}
+
+/**
+ * One control at a time: the section tabs (basic) or stage chips (advanced), a row of cards
+ * with each control's name and value, and the picked control's slider.
+ */
 @Composable
 private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Unit) {
     val activeSets = edit.active.count { it.enabled }
+    val groups = if (ui.advanced) STAGE_KEYS else SECTIONS
+    val group = groups.indexOfFirst { ui.selected in it.second }.coerceAtLeast(0)
+    // a control the basic panel lacks stays picked for when the advanced one comes back
+    val selected = groups[group].second.let { if (ui.selected in it) ui.selected else it.first() }
     Column(
         Modifier.fillMaxWidth()
             .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), ambientColor = Color(0x2216141F))
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Palette.surface)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val sets: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleAction(Icons.layers, "Sets: $activeSets ativos", { ui.panel = Panel.Sets }, false, tinted = activeSets > 0, badge = activeSets)
-        }
-        val advanced: @Composable () -> Unit = {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                if (ui.advanced) Txt("Todos os controles", Ty.heading, maxLines = 1)
+                else Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.handle))
+            }
             CircleAction(Sliders, if (ui.advanced) "Voltar aos controles básicos" else "Avançado: todos os controles do motor",
                 { ui.advanced = !ui.advanced }, ui.advanced)
         }
-        if (ui.advanced) {
-            Handle()
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Txt("Todos os controles", Ty.heading, Modifier.weight(1f))
-                sets()
-                advanced()
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                sets()
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.handle))
-                }
-                advanced()
-            }
-            Segmented(SECTIONS.map { it.first }, ui.section, { ui.section = it }, Modifier.fillMaxWidth())
+        if (ui.advanced) StageChips(groups.map { it.first }, group) { ui.selected = groups[it].second.first() }
+        else Segmented(groups.map { it.first }, group, { ui.selected = groups[it].second.first() },
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp), height = 40.dp)
+        ControlStrip(
+            if (ui.advanced) groups else listOf(groups[group]), selected, edit,
+            onInfo = { ui.panelKey = it; ui.panel = Panel.Info },
+        ) { ui.selected = it }
+        Box(Modifier.padding(horizontal = 18.dp)) { SliderRow(selected, edit, ui, onDrag, reserveNote = ui.advanced) }
+    }
+}
+
+@Composable
+private fun StageChips(titles: List<String>, current: Int, onPick: (Int) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(current) { state.center(current) }
+    LazyRow(
+        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        itemsIndexed(titles) { i, title ->
+            val on = i == current
+            Box(
+                Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
+                    .background(if (on) Palette.accentSoft else Color.Transparent)
+                    .clickable(role = Role.Tab) { onPick(i) }.padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(title, Ty.section, color = if (on) Palette.accentDeep else Palette.muted, maxLines = 1) }
         }
-        if (!ui.advanced) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (key in SECTIONS[ui.section].second) SliderRow(key, edit, ui, onDrag)
-            }
-        } else {
-            LazyColumn(Modifier.fillMaxWidth().height(380.dp)) {
-                for ((stage, title) in STAGES) {
-                    val keys = Specs.all.filter { it.stage == stage }.map { it.key }
-                    item(stage) {
-                        val open = ui.openStage == stage
-                        val touched = keys.count { edit.setsTouching(it) > 0 }
-                        Column {
-                            Divider()
-                            Row(
-                                Modifier.fillMaxWidth().height(48.dp).tap { ui.openStage = if (open) null else stage },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Txt(title, Ty.labelStrong, Modifier.weight(1f))
-                                if (touched > 0) Tag("sets mexem em $touched", Palette.accentSoft, Palette.accentDeep)
-                                Txt("${keys.size}", Ty.value, color = Palette.muted)
-                                Icon(if (open) Icons.up else Icons.down, Palette.muted, size = 16.dp)
-                            }
-                            if (open) {
-                                for (k in keys) SliderRow(k, edit, ui, onDrag, thin = true)
-                                if (keys.any { Specs[it].atOpen }) Txt(
-                                    "Os marcados com “ao abrir” valem quando a foto é aberta: ao soltar, ela é reaberta.",
-                                    Ty.helper, Modifier.padding(top = 6.dp),
-                                )
-                                Spacer(Modifier.height(10.dp))
-                            }
-                        }
-                    }
+    }
+}
+
+/** Cards of the same size for every control; names take up to two lines and are never cut. */
+@Composable
+private fun ControlStrip(
+    groups: List<Pair<String, List<String>>>,
+    selected: String,
+    edit: EditState,
+    onInfo: (String) -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val keys = groups.flatMap { it.second }
+    val firsts = groups.drop(1).map { it.second.first() }.toSet()
+    val state = rememberLazyListState()
+    LaunchedEffect(selected, keys) { state.center(keys.indexOf(selected)) }
+    val shape = RoundedCornerShape(14.dp)
+    LazyRow(
+        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(keys, key = { it }) { key ->
+            val b = edit.breakdown(key)
+            val on = key == selected
+            val changed = b.sets.isNotEmpty() || kotlin.math.abs(b.manual) > 1e-6f
+            Column(
+                Modifier.padding(start = if (key in firsts) 12.dp else 0.dp).width(118.dp).clip(shape)
+                    .background(if (on) Color(0xFFF8F6FF) else Palette.surface)
+                    .border(if (on) 1.5.dp else 1.dp, if (on) Palette.accent else Palette.line, shape)
+                    .clickable(role = Role.Tab, onClickLabel = textOf(key).label) { onPick(key) }
+                    .padding(start = 10.dp, top = 9.dp),
+            ) {
+                BasicText(textOf(key).label, Modifier.padding(end = 10.dp), style = CardLabel, minLines = 2, maxLines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(
+                        formatValue(Specs[key], b.value), Ty.value, Modifier.weight(1f), maxLines = 1,
+                        color = if (b.clipped) Palette.danger else if (changed) Palette.accent else Palette.muted,
+                    )
+                    // its own target, so the explanation opens without picking the control
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .semantics { contentDescription = "O que ${textOf(key).label} faz" }
+                            .tap { onInfo(key) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.info, Palette.faint, size = 15.dp) }
                 }
             }
         }
@@ -435,33 +493,34 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
 }
 
 @Composable
-private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit, thin: Boolean = false) {
+private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit, reserveNote: Boolean) {
     val spec = Specs[key]
     val text = textOf(key)
     val b = edit.breakdown(key)
     val n = b.sets.size
     val changed = n > 0 || kotlin.math.abs(b.manual) > 1e-6f
     Column {
-        Row(Modifier.height(if (thin) 28.dp else 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(text.label, Ty.label, maxLines = 1)
+        // two lines' height, so a long name wrapping does not move the photo
+        Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Txt(text.label, Ty.labelStrong, Modifier.weight(1f, fill = false), maxLines = 2)
             Box(
                 Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${text.label} faz" }
                     .tap { ui.panelKey = key; ui.panel = Panel.Info },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.info, Palette.faint, size = 15.dp) }
-            if (spec.atOpen) Tag("ao abrir", Palette.canvas, Palette.muted)
             if (n > 0) Tag(
                 if (n > 1) "$n sets somando" else "1 set",
                 if (n > 1) Palette.warnBg else Palette.accentSoft,
                 if (n > 1) Palette.warnInk else Palette.accentDeep,
-                Modifier.padding(start = 4.dp).tap { ui.panelKey = key; ui.panel = Panel.Origin },
+                Modifier.tap { ui.panelKey = key; ui.panel = Panel.Origin },
             )
-            Spacer(Modifier.weight(1f))
+            }
             // a fixed slot, so the value does not shift when the button appears
             Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                if (kotlin.math.abs(b.value - b.preset) > 1e-6f) Box(
-                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Voltar ${text.label} ao valor do preset" }
-                        .tap { edit.setValue(key, b.preset) },
+                if (kotlin.math.abs(b.manual) > 1e-6f) Box(
+                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual de ${text.label}" }
+                        .tap { edit.manual.remove(key) },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
             }
@@ -473,9 +532,11 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
         }
         ValueSlider(
             b.value, spec.min, spec.max, { edit.setValue(key, it) },
-            mark = b.preset, onStart = { onDrag(true) }, onEnd = { onDrag(false) },
-            description = text.label, thin = thin,
+            mark = b.base, onStart = { onDrag(true) }, onEnd = { onDrag(false) },
+            description = text.label,
         )
+        // the advanced panel keeps this line for every control, so its height stays put
+        if (spec.atOpen || reserveNote) Txt(if (spec.atOpen) "Usado ao abrir a foto: ao soltar, ela é reaberta." else "", Ty.helper, maxLines = 1)
     }
 }
 
@@ -498,9 +559,9 @@ private fun Fullscreen(
     Box(
         Modifier.fillMaxSize().background(Palette.surface).pointerInput(Unit) {
             detectTapGestures(
-                onTap = { if (zoom.zoomed) zoom.reset() else onClose() },
+                onTap = { if (zoom.zoomed) zoom.reset() },
                 onPress = {
-                    // a short tap closes; holding still shows the original, unless it is a pinch
+                    // holding shows the original, unless it is a pinch; only the button closes
                     pressJob = scope.launch { delay(250); if (!zoom.pinching && !zoom.zoomed) onHold(true) }
                     tryAwaitRelease()
                     pressJob?.cancel()

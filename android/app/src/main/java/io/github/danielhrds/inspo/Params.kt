@@ -37,7 +37,7 @@ object Specs {
 }
 
 /** Text shown for a parameter: name, what it does, and what raising or lowering it shows. */
-class ParamText(val label: String, val about: String, val up: String, val down: String)
+class ParamText(val label: String, val about: String, val up: String, val down: String, val example: String = "")
 
 /** The core's stages, in order, as the advanced panel groups them. */
 val STAGES = listOf(
@@ -58,7 +58,8 @@ val SECTIONS = listOf(
 )
 
 fun textOf(key: String): ParamText =
-    PARAM_TEXT[key] ?: ParamText(key, "", "", "")
+    PARAM_TEXT[key]?.let { ParamText(it.label, it.about, it.up, it.down, PARAM_EXAMPLE[key].orEmpty()) }
+        ?: ParamText(key, "", "", "")
 
 /** Value as shown: units turned into what a person reads (percent of the side, kelvin). */
 fun formatValue(spec: ParamSpec, v: Float): String {
@@ -91,35 +92,35 @@ private val PARAM_TEXT = mapOf(
         "Foto mais clara. Os realces continuam sendo comprimidos com suavidade.",
         "Foto mais escura, sombras mais fechadas."),
     "auto_exposure" to ParamText("Exposição automática",
-        "Quanto da correção automática de exposição é usada. Vale ao reabrir a foto.",
+        "Quanto da correção automática de exposição é usada.",
         "Em 1, o motor mira um brilho médio padrão.",
         "Em 0, a foto fica com a exposição gravada no DNG."),
     "auto_key" to ParamText("Brilho-alvo automático",
-        "O brilho que a exposição automática procura. Vale ao reabrir a foto.",
+        "O brilho que a exposição automática procura.",
         "Todas as fotos saem mais claras.",
         "Todas as fotos saem mais escuras."),
     "auto_highlight_weight" to ParamText("Peso das luzes fortes",
-        "Na medição automática, quanto o 1 % mais claro da cena conta contra a média. Vale ao reabrir a foto.",
+        "Na medição automática, quanto o 1 % mais claro da cena conta contra a média.",
         "Protege postes e janelas: em cenas com luz forte, a foto tende a escurecer.",
         "Favorece as sombras: a foto clareia, e as luzes podem estourar."),
-    "auto_max_boost_ev" to ParamText("Máximo que o automático clareia",
-        "Limita quanto a exposição automática pode clarear. Vale ao reabrir a foto.",
+    "auto_max_boost_ev" to ParamText("Limite para clarear",
+        "Limita quanto a exposição automática pode clarear.",
         "Noites muito escuras podem ficar bem claras.",
         "Noites continuam escuras, como foram vistas."),
-    "auto_max_cut_ev" to ParamText("Máximo que o automático escurece",
-        "Limita quanto a exposição automática pode escurecer. Vale ao reabrir a foto.",
+    "auto_max_cut_ev" to ParamText("Limite para escurecer",
+        "Limita quanto a exposição automática pode escurecer.",
         "Cenas muito claras podem ser bem escurecidas.",
         "Contraluzes e cenas claras escurecem menos."),
     "hot_pixel_sigma" to ParamText("Pixels quentes: sensibilidade",
-        "Remove pontos coloridos isolados de exposições longas. 0 desliga. Vale ao reabrir a foto.",
+        "Remove pontos coloridos isolados de exposições longas. 0 desliga.",
         "Remove só os pontos mais evidentes.",
         "Remove mais pontos, e pode apagar estrelas ou luzes minúsculas."),
     "hot_pixel_ratio" to ParamText("Pixels quentes: razão",
-        "Quanto um ponto precisa ser mais claro que os vizinhos para contar como defeito. Vale ao reabrir a foto.",
+        "Quanto um ponto precisa ser mais claro que os vizinhos para contar como defeito.",
         "Só pontos muito mais claros que a vizinhança são removidos.",
         "Pontos pouco mais claros também são removidos."),
     "hot_pixel_min_exposure_s" to ParamText("Pixels quentes: a partir de",
-        "A limpeza só roda em fotos com exposição igual ou maior que esse tempo. Vale ao reabrir a foto.",
+        "A limpeza só roda em fotos com exposição igual ou maior que esse tempo.",
         "Só exposições bem longas são limpas.",
         "Fotos mais curtas também passam pela limpeza."),
     "wb_adaptation" to ParamText("Neutralizar a luz da cena",
@@ -138,7 +139,7 @@ private val PARAM_TEXT = mapOf(
         "Em vez do branco estimado pela câmera, neutraliza sempre uma luz desta temperatura. Fotos da mesma sessão ficam iguais entre si. No mínimo, desligado.",
         "Luzes mais frias passam a sair neutras: a foto esquenta.",
         "Luzes mais quentes passam a sair neutras: a foto esfria."),
-    "wb_fixed_duv" to ParamText("Branco fixo: verde ↔ magenta",
+    "wb_fixed_duv" to ParamText("Branco fixo: verde–magenta",
         "O eixo verde–magenta do branco fixo. Só atua com o branco fixo ligado. Pendente: confirmar a direção numa foto.",
         "Neutraliza uma luz deslocada para um lado do eixo verde–magenta.",
         "Neutraliza uma luz deslocada para o outro lado."),
@@ -250,4 +251,49 @@ private val PARAM_TEXT = mapOf(
         "Acrescenta grão de cor, além do grão de luminância.",
         "Grão com pontos coloridos.",
         "Grão só de luminância."),
+)
+
+/** A situation where the control helps, in the photographer's terms. */
+private val PARAM_EXAMPLE = mapOf(
+    "exposure_ev" to "Foto de rua à noite que saiu escura: suba de 0,5 a 1 EV. Os postes continuam sendo comprimidos, então não estouram junto.",
+    "auto_exposure" to "Se o automático clareou demais uma noite que você queria escura, desça para 0,5: a foto fica no meio do caminho entre o DNG e a correção.",
+    "auto_key" to "Se todas as suas fotos saem um pouco escuras, suba isto uma vez no preset, em vez de mexer na exposição de cada foto.",
+    "auto_highlight_weight" to "Rua com um poste forte no quadro: subir evita que o automático clareie a cena até estourar o poste.",
+    "auto_max_boost_ev" to "Num beco quase sem luz, um limite baixo mantém a cara de noite, em vez de a foto virar dia.",
+    "auto_max_cut_ev" to "Numa contraluz de janela, um limite baixo impede que quem está na frente fique escuro demais.",
+    "hot_pixel_sigma" to "Numa exposição de vários segundos, os pontinhos vermelhos ou verdes isolados no céu escuro são pixels quentes. É isso que este controle remove.",
+    "hot_pixel_ratio" to "Se pontinhos coloridos fracos continuam aparecendo depois da limpeza, desça um pouco.",
+    "hot_pixel_min_exposure_s" to "Com 1 s, uma foto de 1/30 s não passa pela limpeza e uma de 4 s passa.",
+    "wb_adaptation" to "Sob poste de sódio, um valor um pouco abaixo de 1 deixa a rua levemente alaranjada, como a cena parecia, em vez de cinza neutro.",
+    "wb_temperature" to "Foto sob LED frio que ficou azulada: suba um pouco para esquentar.",
+    "wb_tint" to "Luz fluorescente que deixou a foto esverdeada: suba um pouco, em direção ao magenta.",
+    "wb_fixed_kelvin" to "Uma série de fotos na mesma rua: com o branco fixo ligado, todas saem com a mesma cor, mesmo que a câmera tenha estimado brancos diferentes em cada uma.",
+    "wb_fixed_duv" to "Só vale a pena quando a luz da sessão tem um desvio verde ou magenta, como certas lâmpadas fluorescentes.",
+    "halation_amount" to "Num poste ou numa lanterna de carro, subir faz aparecer um halo avermelhado em volta da luz. Numa foto de dia, sem luzes fortes, quase não muda nada.",
+    "halation_radius" to "Com raio pequeno, o halo parece um contorno vermelho na lâmpada. Com raio grande, vira um brilho que lava a área em volta.",
+    "halation_tint" to "Em postes de luz branca, subir deixa o halo alaranjado; descer deixa vermelho.",
+    "highlight_compress" to "Janela clara vista de dentro de um quarto: subir segura o branco e mostra a cortina e o que há lá fora, em vez de uma mancha chapada.",
+    "highlight_compress_ev" to "Valor baixo comprime até paredes iluminadas. Valor alto deixa a compressão só para lâmpadas e o sol.",
+    "highlight_headroom_ev" to "Postes estourando num branco chapado: desça um pouco para achatar os realces.",
+    "highlight_compress_radius" to "Valor grande trata uma janela inteira como uma luz só. Valor pequeno trata cada lâmpada separadamente.",
+    "highlight_compress_edge" to "Se aparecer uma auréola escura em volta de uma janela clara, desça este controle.",
+    "highlight_detail" to "Letreiro iluminado que virou um borrão branco: suba para as letras voltarem a aparecer.",
+    "light_hue_keep" to "Uma placa de LED azul que saiu ciano: suba para ela voltar a ficar azul.",
+    "light_chroma" to "Rua com neon e lanternas: subir deixa as luzes mais vivas sem saturar a pele nem o asfalto.",
+    "light_hue_area" to "Poste laranja sobre uma parede branca: subir espalha o laranja por igual na parede em volta, com mais contaminação de cor.",
+    "light_lift" to "LEDs vermelhos que parecem escuros e pesados: suba um pouco. A diferença costuma ser sutil.",
+    "light_red_hue" to "Lanternas traseiras de carro que saíram rosadas: mova este controle até elas voltarem ao vermelho.",
+    "light_floor" to "Um neon roxo que saiu quase cinza: suba para ele manter boa parte da cor que tinha.",
+    "finish_mid_darken" to "Foto noturna que parece lavada e sem peso: suba um pouco para os tons médios ficarem mais densos.",
+    "finish_contrast" to "Dia nublado sem vida: suba. Foto noturna com contraste duro demais: desça.",
+    "finish_pivot" to "Para dar contraste sem fechar as sombras de uma cena escura, desça um pouco o centro.",
+    "finish_highlight_warmth" to "Céu e paredes claras que parecem frios demais: suba para aquecer só os claros.",
+    "finish_saturation" to "Cena com cores fortes demais depois do filme: desça um pouco.",
+    "finish_soften" to "Foto de celular nítida demais, com cara de digital: um pouco de suavidade aproxima do aspecto de filme.",
+    "finish_soften_radius" to "Raio grande deixa um brilho difuso em volta das luzes. Raio pequeno só tira a dureza das bordas.",
+    "grain_amount" to "Numa foto escura com ruído de celular, um grão leve costuma deixar o ruído menos aparente e com mais cara de filme.",
+    "grain_size" to "Para lembrar um filme de ISO alto, como em fotos noturnas, use grão maior.",
+    "grain_shadows" to "Se o céu escuro de uma foto noturna fica granulado demais, desça este controle.",
+    "grain_highlights" to "Se paredes claras ou o céu de dia ficam granulados demais, desça este controle.",
+    "grain_colour" to "Subir dá o grão colorido de filme revelado. Descer deixa o grão só em tons de cinza.",
 )
