@@ -2,6 +2,7 @@ package io.github.danielhrds.inspo.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -50,6 +51,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
 import io.github.danielhrds.inspo.DRAG_LONG_SIDE
@@ -63,7 +69,10 @@ import io.github.danielhrds.inspo.Specs
 import io.github.danielhrds.inspo.formatValue
 import io.github.danielhrds.inspo.textOf
 import io.github.danielhrds.inspo.valuesText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
@@ -71,7 +80,7 @@ import kotlinx.coroutines.launch
 /** A rendered preview; `n` changes on every render, also when the engine reuses a bitmap. */
 class Frame(val bmp: Bitmap, val n: Int)
 
-enum class Version { Original, Preset, Edited }
+enum class Version { Original, Film, Preset, Edited }
 
 private fun displayName(context: Context, uri: Uri): String = (
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -171,25 +180,49 @@ fun Editor(
         }
     }
 
-    // Versions to compare with: the engine's neutral values (keeping how the photo was
-    // measured when opened) and the preset alone. Copies, since the engine reuses its bitmaps.
-    suspend fun version(v: Version): Bitmap? {
-        compare[v]?.let { return it }
-        val values = edit.values()
-        val p = when (v) {
-            Version.Original -> Specs.all.associate { it.key to it.default } + atOpen(values)
-            Version.Preset -> edit.preset.values + atOpen(values)
-            Version.Edited -> return null
-        }
-        return runCatching { engine.render(p, false).first.copy(Bitmap.Config.ARGB_8888, false) }
-            .getOrNull()?.also { compare = compare + (v to it) }
+    // The photo as the phone's gallery shows it: Android's own decode of the file (for a DNG,
+    // usually its embedded preview), with no inspo processing.
+    var gallery by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    suspend fun galleryImage(): Bitmap? = gallery ?: withContext(Dispatchers.IO) {
+        runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+                val k = PREVIEW_LONG_SIDE.toFloat() / maxOf(info.size.width, info.size.height)
+                if (k < 1f) d.setTargetSize(
+                    (info.size.width * k).roundToInt().coerceAtLeast(1), (info.size.height * k).roundToInt().coerceAtLeast(1),
+                )
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }.getOrNull() ?: runCatching {
+            context.contentResolver.loadThumbnail(uri, android.util.Size(PREVIEW_LONG_SIDE, PREVIEW_LONG_SIDE), null)
+        }.getOrNull()
+    }?.also { gallery = it }
+
+    // The factory film look and the preset in use, each alone and rendered once. The engine
+    // draws every render into the same bitmaps, so the result is copied and the edited values
+    // are rendered again right after.
+    suspend fun version(v: Version): Bitmap? = when (v) {
+        Version.Edited -> null
+        Version.Original -> galleryImage()
+        Version.Film, Version.Preset -> compare[v] ?: runCatching {
+            val values = edit.values()
+            val look = if (v == Version.Film) (ui.presets.firstOrNull { it.factory } ?: edit.preset) else edit.preset
+            val shot = engine.render(look.values + atOpen(values), false).first.copy(Bitmap.Config.ARGB_8888, false)
+            val (bmp, _) = engine.render(values, false)
+            frame = Frame(bmp, ++frames)
+            shot
+        }.getOrNull()?.also { compare = compare + (v to it) }
     }
     var shownVersion by remember { mutableStateOf(Version.Edited) }
     var versionBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var loadingVersion by remember { mutableStateOf(false) }
     val wanted = if (holding) Version.Original else if (ui.fullscreen) shownVersion else Version.Edited
-    LaunchedEffect(wanted, edit.preset) {
-        compare = compare - Version.Preset
-        versionBmp = if (wanted == Version.Edited) null else version(wanted)
+    LaunchedEffect(openedWith) { compare = emptyMap() }
+    LaunchedEffect(edit.preset) { compare = compare - Version.Preset }
+    LaunchedEffect(wanted, edit.preset, openedWith) {
+        if (wanted == Version.Edited) { versionBmp = null; return@LaunchedEffect }
+        loadingVersion = true
+        versionBmp = version(wanted)
+        loadingVersion = false
     }
 
     fun export() {
@@ -214,45 +247,67 @@ fun Editor(
         toast?.let { Log.i("inspo", it); if (!it.endsWith("…")) { delay(3500); toast = null } }
     }
 
-    BackHandler(enabled = ui.nothingOpen) { onBack() }
+    val zoom = remember { ZoomState() }
+    LaunchedEffect(uri) { zoom.reset() }
+    BackHandler(enabled = ui.nothingOpen && !zoom.zoomed) { onBack() }
+    BackHandler(enabled = ui.nothingOpen && zoom.zoomed) { zoom.reset() }
 
+    // The photo is drawn over the rest of the screen, in the slot left for it, so a zoomed
+    // photo can grow over the header and the panel.
+    var slot by remember { mutableStateOf(IntRect.Zero) }
+    val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(Palette.canvas)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
             Header(name, edit.preset.name, edit.hasManual, onBack, { ui.panel = Panel.Presets }, ::export, !busy)
-            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                val bmp = versionBmp ?: frame?.bmp
-                if (bmp != null) {
-                    val image = remember(bmp, frame?.n) { bmp.asImageBitmap() }
-                    Image(
-                        image, "Prévia da foto",
-                        Modifier.clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
-                            detectTapGestures { ui.fullscreen = true; shownVersion = Version.Edited }
-                        },
-                        contentScale = ContentScale.Fit,
-                    )
-                }
-                if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
-                if (frame != null) Box(
-                    Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
-                        .background(Color(0xE0FFFFFF))
-                        .semantics { contentDescription = "Segure para ver a original" }
-                        .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.compare, Palette.ink) }
-                if (holding) Tag("Original", Palette.ink, Color.White, Modifier.align(Alignment.TopStart).padding(10.dp))
-                toast?.let {
-                    Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
-                        .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        Txt(it, Ty.label, color = Color.White)
-                    }
+            Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned {
+                val p = it.positionInRoot()
+                slot = IntRect(p.x.roundToInt(), p.y.roundToInt(), p.x.roundToInt() + it.size.width, p.y.roundToInt() + it.size.height)
+            })
+            ControlPanel(ui, edit, onDrag = { dragging = it })
+        }
+
+        if (zoom.zoomed) Box(Modifier.matchParentSize().background(Palette.scrim).tap("Voltar ao tamanho normal") { zoom.reset() })
+
+        Box(
+            Modifier.offset { IntOffset(slot.left, slot.top) }
+                .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = versionBmp ?: frame?.bmp
+            if (bmp != null) {
+                val image = remember(bmp, frame?.n) { bmp.asImageBitmap() }
+                Image(
+                    image, "Prévia da foto",
+                    Modifier.zoomable(zoom).clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
+                        detectTapGestures {
+                            if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
+                        }
+                    },
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
+            if (frame != null && !zoom.zoomed) Box(
+                Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
+                    .background(Color(0xE0FFFFFF))
+                    .semantics { contentDescription = "Segure para ver a original" }
+                    .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.compare, Palette.ink) }
+            if (holding) Tag(if (loadingVersion) "Carregando a original…" else "Original", Palette.ink, Color.White,
+                Modifier.align(Alignment.TopStart).padding(10.dp))
+            toast?.let {
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
+                    .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Txt(it, Ty.label, color = Color.White)
                 }
             }
-            ControlPanel(ui, edit, onDrag = { dragging = it })
         }
 
         if (ui.fullscreen) Fullscreen(
             bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0,
-            version = shownVersion, holding = holding,
+            version = shownVersion, holding = holding, loading = loadingVersion,
             onVersion = { shownVersion = it }, onHold = { holding = it },
             onClose = { ui.fullscreen = false; shownVersion = Version.Edited },
         )
@@ -388,8 +443,7 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
     val changed = n > 0 || kotlin.math.abs(b.manual) > 1e-6f
     Column {
         Row(Modifier.height(if (thin) 28.dp else 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(text.label, Ty.label,
-                Modifier.tap("Voltar ao valor do preset e dos sets") { edit.manual.remove(key) }, maxLines = 1)
+            Txt(text.label, Ty.label, maxLines = 1)
             Box(
                 Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${text.label} faz" }
                     .tap { ui.panelKey = key; ui.panel = Panel.Info },
@@ -403,6 +457,14 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
                 Modifier.padding(start = 4.dp).tap { ui.panelKey = key; ui.panel = Panel.Origin },
             )
             Spacer(Modifier.weight(1f))
+            // a fixed slot, so the value does not shift when the button appears
+            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                if (kotlin.math.abs(b.value - b.preset) > 1e-6f) Box(
+                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Voltar ${text.label} ao valor do preset" }
+                        .tap { edit.setValue(key, b.preset) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
+            }
             Txt(
                 formatValue(spec, b.value) + if (b.clipped) " · no limite" else "",
                 Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = key; ui.panel = Panel.Origin },
@@ -423,21 +485,23 @@ private fun Fullscreen(
     n: Int,
     version: Version,
     holding: Boolean,
+    loading: Boolean,
     onVersion: (Version) -> Unit,
     onHold: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
-    BackHandler(onBack = onClose)
+    val zoom = remember { ZoomState() }
+    BackHandler { if (zoom.zoomed) zoom.reset() else onClose() }
     val scope = rememberCoroutineScope()
     var pressJob by remember { mutableStateOf<Job?>(null) }
     val shown = if (holding) Version.Original else version
     Box(
         Modifier.fillMaxSize().background(Palette.surface).pointerInput(Unit) {
             detectTapGestures(
-                onTap = { onClose() },
+                onTap = { if (zoom.zoomed) zoom.reset() else onClose() },
                 onPress = {
-                    // a short tap closes; holding shows the original
-                    pressJob = scope.launch { delay(250); onHold(true) }
+                    // a short tap closes; holding still shows the original, unless it is a pinch
+                    pressJob = scope.launch { delay(250); if (!zoom.pinching && !zoom.zoomed) onHold(true) }
                     tryAwaitRelease()
                     pressJob?.cancel()
                     onHold(false)
@@ -448,25 +512,27 @@ private fun Fullscreen(
     ) {
         if (bmp != null) {
             val image = remember(bmp, n) { bmp.asImageBitmap() }
-            Image(image, "Foto", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+            Image(image, "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.FillWidth)
         }
-        Column(
+        if (!zoom.zoomed) Column(
             Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Segmented(listOf("Original", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
+            Segmented(listOf("Original", "Filme", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
             val hint = when {
+                loading -> "Carregando…"
                 holding -> "Segurando: original. Solte para voltar."
-                shown == Version.Original -> "Sem preset: a tabela do filme com os valores neutros do motor."
-                shown == Version.Preset -> "O preset como veio, sem sets nem ajustes seus."
-                else -> "Preset + sets + seus ajustes. É o que vai ser exportado."
+                shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
+                shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
+                shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
+                else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
             }
             Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xD9FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
                 Txt(hint, Ty.helper, color = Palette.inkSoft)
             }
         }
-        Row(
+        if (!zoom.zoomed) Row(
             Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 20.dp)
                 .height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xF0F4F3F8)).tap(onClick = onClose)
                 .padding(horizontal = 18.dp),

@@ -3,7 +3,6 @@ package io.github.danielhrds.inspo.ui
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
@@ -118,6 +117,7 @@ private fun hasAccess(context: Context): Boolean {
 fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var viewing by remember { mutableStateOf<Photo?>(null) }
     var access by remember { mutableStateOf(hasAccess(context)) }
     var asked by remember { mutableIntStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -183,10 +183,7 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
                 }
                 items(photos, key = { it.uri.toString() }) { p ->
                     Box(Modifier.aspectRatio(3f / 4f).tap {
-                        if (tab == 0) onOpen(p.uri)
-                        else context.startActivity(
-                            Intent(Intent.ACTION_VIEW, p.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                        )
+                        if (tab == 0) onOpen(p.uri) else viewing = p
                     }) {
                         Thumb(p, Modifier.fillMaxSize())
                         if (tab == 0 && p.name.substringBeforeLast('.') in edited) {
@@ -209,5 +206,6 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
             Icon(Icons.plus, Color.White)
             Txt("Abrir DNG", Ty.labelStrong, color = Color.White)
         }
+        viewing?.let { Viewer(it) { viewing = null } }
     }
 }
