@@ -6,6 +6,7 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <application
+        android:icon="@mipmap/ic_launcher"
         android:label="inspo"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
