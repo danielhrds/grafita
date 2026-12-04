@@ -369,6 +369,71 @@ impl Preview {
 mod tests {
     use super::*;
 
+    /// The preview's caching (kept steps, exposure as a gain, kept highlight base) must give
+    /// the full render of the equivalent frame after any sequence of changes.
+    #[test]
+    fn unreduced_preview_follows_the_full_render_through_any_changes() {
+        let (w, h) = (48, 36);
+        let frame = |k: f32| {
+            let data: Vec<f32> = (0..w * h * 3)
+                .map(|i| k * (0.02 + ((i * 7919) % 211) as f32 / 60.0))
+                .collect();
+            Image::from_vec(w, h, data)
+        };
+        let table: Vec<f32> = (0..27)
+            .flat_map(|i| [i as f32 / 26.0, 0.5, 1.0 - i as f32 / 26.0])
+            .collect();
+        let lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        let seed = 12345;
+        let mut p = Params {
+            halation_amount: 0.15,
+            highlight_compress: 1.0,
+            highlight_headroom_ev: 0.5,
+            highlight_detail: 2.0,
+            light_chroma: 1.3,
+            light_lift: 0.5,
+            finish_saturation: 0.74,
+            finish_mid_darken: 0.16,
+            finish_soften: 0.3,
+            grain_amount: 0.015,
+            ..Params::default()
+        };
+        let mut pv = Preview::from_frame(frame(1.0), w.max(h), lut.clone()).with_seed(seed);
+        let mut base = 1.0f32;
+        let check = |pv: &mut Preview, p: &Params, base: f32, gain: f32| {
+            let mut scaled = frame(base);
+            scaled.data.iter_mut().for_each(|v| *v *= gain);
+            let want = render_seeded(&scaled, p, &lut, seed);
+            let got = pv.render(p).0;
+            for (a, b) in got.data.iter().zip(&want.data) {
+                assert!((a - b).abs() <= 2e-4, "{a} {b}");
+            }
+        };
+        check(&mut pv, &p, base, 1.0);
+        for (step, gain) in [
+            (0, 1.6f32),
+            (1, 1.6),
+            (2, 0.7),
+            (3, 0.7),
+            (4, 2.0),
+            (5, 2.0),
+        ] {
+            match step {
+                0 => {}
+                1 => p.highlight_detail = 1.0,
+                2 => p.halation_amount = 0.3,
+                3 => {
+                    base = 1.3;
+                    pv.set_frame(frame(base));
+                }
+                4 => p.light_chroma = 1.0,
+                _ => p.highlight_compress_radius = 0.05,
+            }
+            pv.set_exposure(gain);
+            check(&mut pv, &p, base, gain);
+        }
+    }
+
     #[test]
     fn preview_reruns_only_what_changed_and_matches_a_full_render() {
         let (w, h) = (40, 30);
