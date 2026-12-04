@@ -1,10 +1,24 @@
-//! Render parameters used by the core, with the reference engine's names and defaults. Read
+//! Scene and render parameters used by the core, with the reference engine's names and defaults. Read
 //! from `key = value` lines (a subset of TOML: numbers only, `#` comments).
 
 use std::io;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
+    pub exposure_ev: f32,
+    pub auto_exposure: f32,
+    pub auto_key: f32,
+    pub auto_highlight_weight: f32,
+    pub auto_max_boost_ev: f32,
+    pub auto_max_cut_ev: f32,
+    pub hot_pixel_sigma: f32,
+    pub hot_pixel_ratio: f32,
+    pub hot_pixel_min_exposure_s: f32,
+    pub wb_adaptation: f32,
+    pub wb_temperature: f32,
+    pub wb_tint: f32,
+    pub wb_fixed_kelvin: f32,
+    pub wb_fixed_duv: f32,
     pub halation_amount: f32,
     pub halation_radius: f32,
     pub halation_tint: f32,
@@ -37,6 +51,20 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
+            exposure_ev: 0.0,
+            auto_exposure: 1.0,
+            auto_key: 0.59,
+            auto_highlight_weight: 0.7,
+            auto_max_boost_ev: 3.0,
+            auto_max_cut_ev: 3.0,
+            hot_pixel_sigma: 40.0,
+            hot_pixel_ratio: 8.0,
+            hot_pixel_min_exposure_s: 1.0,
+            wb_adaptation: 1.0,
+            wb_temperature: 0.0,
+            wb_tint: 0.0,
+            wb_fixed_kelvin: 0.0,
+            wb_fixed_duv: 0.0,
             halation_amount: 0.0,
             halation_radius: 0.0019,
             halation_tint: 0.3,
@@ -72,6 +100,20 @@ impl Params {
     /// Sets one parameter by name; unknown names are an error.
     pub fn set(&mut self, key: &str, v: f32) -> io::Result<()> {
         let slot = match key {
+            "exposure_ev" => &mut self.exposure_ev,
+            "auto_exposure" => &mut self.auto_exposure,
+            "auto_key" => &mut self.auto_key,
+            "auto_highlight_weight" => &mut self.auto_highlight_weight,
+            "auto_max_boost_ev" => &mut self.auto_max_boost_ev,
+            "auto_max_cut_ev" => &mut self.auto_max_cut_ev,
+            "hot_pixel_sigma" => &mut self.hot_pixel_sigma,
+            "hot_pixel_ratio" => &mut self.hot_pixel_ratio,
+            "hot_pixel_min_exposure_s" => &mut self.hot_pixel_min_exposure_s,
+            "wb_adaptation" => &mut self.wb_adaptation,
+            "wb_temperature" => &mut self.wb_temperature,
+            "wb_tint" => &mut self.wb_tint,
+            "wb_fixed_kelvin" => &mut self.wb_fixed_kelvin,
+            "wb_fixed_duv" => &mut self.wb_fixed_duv,
             "halation_amount" => &mut self.halation_amount,
             "halation_radius" => &mut self.halation_radius,
             "halation_tint" => &mut self.halation_tint,

@@ -1,0 +1,685 @@
+//! From decoded DNG samples to the scene-referred ACEScg frame the film render starts from:
+//! the DNG colour model (camera RGB to XYZ D50, DNG 1.7 chapter 6), white balance, automatic
+//! exposure, hot pixel repair for long exposures, and orientation.
+
+#![allow(clippy::needless_range_loop)]
+
+use crate::{
+    dng::{M64, Metadata, Raw},
+    image::Image,
+    parallel,
+    params::Params,
+};
+
+const D50_XY: [f64; 2] = [0.3457, 0.3585];
+
+const XYZ_D50_TO_ACESCG: M64 = [
+    [
+        1.592_616_037_540_229_6,
+        -0.351_851_232_229_123_8,
+        -0.222_882_682_297_216_06,
+    ],
+    [
+        -0.675_958_396_892_255_9,
+        1.639_356_501_502_256_6,
+        0.015_109_912_160_560_71,
+    ],
+    [
+        0.019_953_524_116_932_48,
+        -0.022_547_150_819_848_98,
+        1.215_974_375_529_724_3,
+    ],
+];
+
+const BRADFORD: M64 = [
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
+];
+
+fn mul(a: &M64, b: &M64) -> M64 {
+    let mut o = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    o
+}
+
+fn mulv(a: &M64, v: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
+}
+
+fn scale(a: &M64, s: f64) -> M64 {
+    a.map(|r| r.map(|v| v * s))
+}
+
+fn diag(v: [f64; 3]) -> M64 {
+    [[v[0], 0.0, 0.0], [0.0, v[1], 0.0], [0.0, 0.0, v[2]]]
+}
+
+const EYE: M64 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn inv(m: &M64) -> M64 {
+    let c = |i: usize, j: usize| {
+        let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+        let (x, y) = ((j + 1) % 3, (j + 2) % 3);
+        m[a][x] * m[b][y] - m[a][y] * m[b][x]
+    };
+    let det = (0..3).map(|j| m[0][j] * c(0, j)).sum::<f64>();
+    let mut o = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[j][i] = c(i, j) / det;
+        }
+    }
+    o
+}
+
+fn xy_to_xyz(xy: [f64; 2]) -> [f64; 3] {
+    [xy[0] / xy[1], 1.0, (1.0 - xy[0] - xy[1]) / xy[1]]
+}
+
+fn xyz_to_xy(v: [f64; 3]) -> [f64; 2] {
+    let s = v[0] + v[1] + v[2];
+    [v[0] / s, v[1] / s]
+}
+
+fn xy_to_uv(xy: [f64; 2]) -> [f64; 2] {
+    let d = -2.0 * xy[0] + 12.0 * xy[1] + 3.0;
+    [4.0 * xy[0] / d, 6.0 * xy[1] / d]
+}
+
+fn uv_to_xy(uv: [f64; 2]) -> [f64; 2] {
+    let d = 2.0 * uv[0] - 8.0 * uv[1] + 4.0;
+    [3.0 * uv[0] / d, 2.0 * uv[1] / d]
+}
+
+/// Bradford chromatic adaptation from one white to another.
+fn bradford(src: [f64; 2], dst: [f64; 2]) -> M64 {
+    let (s, d) = (
+        mulv(&BRADFORD, xy_to_xyz(src)),
+        mulv(&BRADFORD, xy_to_xyz(dst)),
+    );
+    mul(
+        &inv(&BRADFORD),
+        &mul(&diag([0, 1, 2].map(|i| d[i] / s[i])), &BRADFORD),
+    )
+}
+
+/// Robertson (1968) isotemperature lines: mired, u, v, slope.
+const ROBERTSON: [[f64; 4]; 31] = [
+    [0.0, 0.18006, 0.26352, -0.24341],
+    [10.0, 0.18066, 0.26589, -0.25479],
+    [20.0, 0.18133, 0.26846, -0.26876],
+    [30.0, 0.18208, 0.27119, -0.28539],
+    [40.0, 0.18293, 0.27407, -0.30470],
+    [50.0, 0.18388, 0.27709, -0.32675],
+    [60.0, 0.18494, 0.28021, -0.35156],
+    [70.0, 0.18611, 0.28342, -0.37915],
+    [80.0, 0.18740, 0.28668, -0.40955],
+    [90.0, 0.18880, 0.28997, -0.44278],
+    [100.0, 0.19032, 0.29326, -0.47888],
+    [125.0, 0.19462, 0.30141, -0.58204],
+    [150.0, 0.19962, 0.30921, -0.70471],
+    [175.0, 0.20525, 0.31647, -0.84901],
+    [200.0, 0.21142, 0.32312, -1.0182],
+    [225.0, 0.21807, 0.32909, -1.2168],
+    [250.0, 0.22511, 0.33439, -1.4512],
+    [275.0, 0.23247, 0.33904, -1.7298],
+    [300.0, 0.24010, 0.34308, -2.0637],
+    [325.0, 0.24792, 0.34655, -2.4681],
+    [350.0, 0.25591, 0.34951, -2.9641],
+    [375.0, 0.26400, 0.35200, -3.5814],
+    [400.0, 0.27218, 0.35407, -4.3633],
+    [425.0, 0.28039, 0.35577, -5.3762],
+    [450.0, 0.28863, 0.35714, -6.7262],
+    [475.0, 0.29685, 0.35823, -8.5955],
+    [500.0, 0.30505, 0.35907, -11.324],
+    [525.0, 0.31320, 0.35968, -15.628],
+    [550.0, 0.32129, 0.36011, -23.325],
+    [575.0, 0.32931, 0.36038, -40.770],
+    [600.0, 0.33724, 0.36051, -116.45],
+];
+
+fn direction(i: usize) -> (f64, f64) {
+    let t = ROBERTSON[i][3];
+    let len = 1.0f64.hypot(t);
+    (1.0 / len, t / len)
+}
+
+/// Correlated colour temperature and Duv of a chromaticity (Robertson 1968).
+pub fn xy_to_cct(xy: [f64; 2]) -> (f64, f64) {
+    let [u, v] = xy_to_uv(xy);
+    let dt = |i: usize| {
+        let (du, dv) = direction(i);
+        -(u - ROBERTSON[i][1]) * dv + (v - ROBERTSON[i][2]) * du
+    };
+    let i = (1..31).find(|&i| dt(i) <= 0.0).unwrap_or(30);
+    let f = if i == 1 {
+        0.0
+    } else {
+        let cur = -dt(i).min(0.0);
+        cur / (dt(i - 1) + cur)
+    };
+    let lerp = |a: f64, b: f64| a * f + b * (1.0 - f);
+    let t = 1e6 / lerp(ROBERTSON[i - 1][0], ROBERTSON[i][0]);
+    let (ui, vi) = (
+        lerp(ROBERTSON[i - 1][1], ROBERTSON[i][1]),
+        lerp(ROBERTSON[i - 1][2], ROBERTSON[i][2]),
+    );
+    let ((du0, dv0), (du1, dv1)) = (direction(i - 1), direction(i));
+    let (du, dv) = (lerp(du0, du1), lerp(dv0, dv1));
+    let len = du.hypot(dv);
+    let duv = (u - ui) * du / len + (v - vi) * dv / len;
+    (t, -duv)
+}
+
+/// Chromaticity of a white given by correlated colour temperature and Duv (Robertson 1968).
+pub fn cct_to_xy(cct: f64, duv: f64) -> [f64; 2] {
+    let r = 1e6 / cct;
+    let i = (0..30).find(|&i| r < ROBERTSON[i + 1][0]).unwrap_or(29);
+    let f = (ROBERTSON[i + 1][0] - r) / (ROBERTSON[i + 1][0] - ROBERTSON[i][0]);
+    let lerp = |a: f64, b: f64| a * f + b * (1.0 - f);
+    let ((du0, dv0), (du1, dv1)) = (direction(i), direction(i + 1));
+    let (du, dv) = (lerp(du0, du1), lerp(dv0, dv1));
+    let len = du.hypot(dv);
+    uv_to_xy([
+        lerp(ROBERTSON[i][1], ROBERTSON[i + 1][1]) - du / len * duv,
+        lerp(ROBERTSON[i][2], ROBERTSON[i + 1][2]) - dv / len * duv,
+    ])
+}
+
+fn illuminant_cct(code: u32) -> Option<f64> {
+    Some(match code {
+        17 => 2856.0,
+        18 => 4874.0,
+        19 => 6774.0,
+        20 => 5503.0,
+        21 => 6504.0,
+        22 => 7504.0,
+        23 => 5003.0,
+        24 => 3200.0,
+        _ => return None,
+    })
+}
+
+/// Camera RGB to XYZ D50 for one image, white-balanced to AsShotNeutral.
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub matrix: M64,
+    pub white_xy: [f64; 2],
+    pub cct: f64,
+    pub duv: f64,
+}
+
+pub fn camera_to_xyz(md: &Metadata) -> Camera {
+    let neutral = md.as_shot_neutral;
+    let ab = diag(md.analog_balance);
+    let [cm1, cm2] = md.color_matrix;
+    let cm1 = cm1.expect("ColorMatrix1 is checked when reading");
+    let [fm1, fm2] = md.forward_matrix;
+    let [cc1, cc2] = md.camera_calibration;
+    let cct1 = illuminant_cct(md.calibration_illuminant[0]).unwrap_or(6504.0);
+    let cct2 = cm2.and(illuminant_cct(md.calibration_illuminant[1]));
+
+    let weight = |cct: f64| match cct2 {
+        None => 1.0,
+        Some(c2) => {
+            let (lo, hi) = (cct1.min(c2), cct1.max(c2));
+            let t = cct.clamp(lo, hi);
+            let w_hi = (1.0 / t - 1.0 / lo) / (1.0 / hi - 1.0 / lo);
+            if cct1 == hi { w_hi } else { 1.0 - w_hi }
+        }
+    };
+    let lerp = |a: &M64, b: Option<&M64>, w: f64| match b {
+        None => *a,
+        Some(b) => {
+            let mut o = [[0.0; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    o[i][j] = w * a[i][j] + (1.0 - w) * b[i][j];
+                }
+            }
+            o
+        }
+    };
+    let cc = |w: f64| lerp(&cc1.unwrap_or(EYE), Some(&cc2.unwrap_or(EYE)), w);
+    let xyz_to_camera = |w: f64| mul(&ab, &mul(&cc(w), &lerp(&cm1, cm2.as_ref(), w)));
+
+    let mut xy = D50_XY;
+    for _ in 0..50 {
+        let w = weight(xy_to_cct(xy).0);
+        let new = xyz_to_xy(mulv(&inv(&xyz_to_camera(w)), neutral));
+        let done = (new[0] - xy[0]).abs().max((new[1] - xy[1]).abs()) < 1e-7;
+        xy = new;
+        if done {
+            break;
+        }
+    }
+    let (cct, duv) = xy_to_cct(xy);
+    let w = weight(cct);
+    let matrix = match fm1 {
+        Some(fm1) => {
+            let fm = lerp(&fm1, fm2.as_ref(), w);
+            let abcc_inv = inv(&mul(&ab, &cc(w)));
+            let r = mulv(&abcc_inv, neutral);
+            mul(&fm, &mul(&diag(r.map(|v| 1.0 / v)), &abcc_inv))
+        }
+        None => {
+            let m = mul(&bradford(xy, D50_XY), &inv(&xyz_to_camera(w)));
+            let y = mulv(&m, neutral)[1];
+            scale(&m, 1.0 / y)
+        }
+    };
+    Camera {
+        matrix,
+        white_xy: xy,
+        cct,
+        duv,
+    }
+}
+
+const TEMPERATURE_MIRED: f64 = 100.0;
+const TINT_DUV: f64 = 0.02;
+
+/// Moves a white along the Planckian locus (temperature > 0: warmer) and across it
+/// (tint > 0: magenta).
+fn shift_white(xy: [f64; 2], temperature: f64, tint: f64) -> [f64; 2] {
+    if temperature == 0.0 && tint == 0.0 {
+        return xy;
+    }
+    let (cct, duv) = xy_to_cct(xy);
+    let cct = 1e6 / (1e6 / cct + TEMPERATURE_MIRED * temperature);
+    cct_to_xy(cct, duv - TINT_DUV * tint)
+}
+
+/// XYZ D50 -> XYZ D50 white balance: `amount` of the scene light neutralized, then the
+/// rendered white shifted by temperature and tint. With `reference`, light of that colour is
+/// neutralized instead of the camera's estimate.
+fn partial_adaptation(
+    white: [f64; 2],
+    amount: f64,
+    temperature: f64,
+    tint: f64,
+    reference: Option<[f64; 2]>,
+) -> M64 {
+    let lerp =
+        |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    let m = match reference {
+        Some(r) => {
+            let r = lerp(D50_XY, r, amount);
+            let m = mul(&bradford(r, D50_XY), &bradford(D50_XY, white));
+            mul(
+                &bradford(D50_XY, shift_white(D50_XY, temperature, tint)),
+                &m,
+            )
+        }
+        None => {
+            if amount >= 1.0 && temperature == 0.0 && tint == 0.0 {
+                return EYE;
+            }
+            let target = shift_white(lerp(D50_XY, white, 1.0 - amount), temperature, tint);
+            bradford(D50_XY, target)
+        }
+    };
+    let y = mulv(&m, xy_to_xyz(D50_XY))[1];
+    scale(&m, 1.0 / y)
+}
+
+/// Camera RGB to ACEScg (without exposure).
+pub fn camera_to_acescg(md: &Metadata, p: &Params) -> (M64, Camera) {
+    let cam = camera_to_xyz(md);
+    let reference = (p.wb_fixed_kelvin > 0.0).then(|| {
+        cct_to_xy(
+            (p.wb_fixed_kelvin as f64).max(2000.0),
+            p.wb_fixed_duv as f64,
+        )
+    });
+    let wb = partial_adaptation(
+        cam.white_xy,
+        p.wb_adaptation as f64,
+        p.wb_temperature as f64,
+        p.wb_tint as f64,
+        reference,
+    );
+    (mul(&XYZ_D50_TO_ACESCG, &mul(&wb, &cam.matrix)), cam)
+}
+
+/// Box average over factor x factor blocks of a 3-channel image.
+pub fn bin_pixels(img: &Image, factor: usize) -> Image {
+    if factor <= 1 {
+        return img.clone();
+    }
+    let (w, h) = (img.width / factor, img.height / factor);
+    let mut out = Image::uninit(w, h);
+    let n = (factor * factor) as f64;
+    let src = &img.data;
+    let sw = img.width;
+    parallel::for_chunks(&mut out.data, w * 3, |start, row: &mut [f32]| {
+        let y = start / (w * 3);
+        for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let mut s = [0f64; 3];
+            for dy in 0..factor {
+                let r = ((y * factor + dy) * sw + x * factor) * 3;
+                for px in src[r..r + factor * 3].as_chunks::<3>().0 {
+                    for c in 0..3 {
+                        s[c] += px[c] as f64;
+                    }
+                }
+            }
+            for c in 0..3 {
+                o[c] = (s[c] / n) as f32;
+            }
+        }
+    });
+    out
+}
+
+const STAT_WIDTH: usize = 1000;
+
+fn percentile(sorted: &[f32], q: f64) -> f64 {
+    let pos = q / 100.0 * (sorted.len() - 1) as f64;
+    let (i, f) = (pos.floor() as usize, pos.fract());
+    let a = sorted[i] as f64;
+    let b = sorted[(i + 1).min(sorted.len() - 1)] as f64;
+    a + (b - a) * f
+}
+
+/// Exposure correction in EV on top of BaselineExposure (already scaled by its strength).
+pub fn auto_exposure(lin: &Image, y_row: [f64; 3], baseline: f64, p: &Params) -> f64 {
+    if p.auto_exposure == 0.0 {
+        return 0.0;
+    }
+    let small = bin_pixels(lin, (lin.width / STAT_WIDTH).max(1));
+    let yr = y_row.map(|v| v as f32);
+    let b = baseline as f32;
+    let mut y: Vec<f32> = small
+        .data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| ((c[0] * yr[0] + c[1] * yr[1] + c[2] * yr[2]) * b).max(1e-7))
+        .collect();
+    let log_avg = y.iter().map(|&v| v.log2() as f64).sum::<f64>() / y.len() as f64;
+    y.sort_unstable_by(f32::total_cmp);
+    let high = percentile(&y, 99.0).log2();
+    let hw = p.auto_highlight_weight as f64;
+    let anchor = 2f64.powf((1.0 - hw) * log_avg + hw * high);
+    let raw = (p.auto_key as f64 / anchor).log2();
+    raw.clamp(-(p.auto_max_cut_ev as f64), p.auto_max_boost_ev as f64) * p.auto_exposure as f64
+}
+
+fn median(v: &mut [f32]) -> f32 {
+    let n = v.len();
+    let (_, &mut hi, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
+    if n % 2 == 1 {
+        return hi;
+    }
+    let lo = v[..n / 2].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    (lo + hi) / 2.0
+}
+
+mod hot {
+    use super::*;
+
+    const BLOCK: usize = 4;
+    const RING: isize = 4;
+    const PATCH: isize = 2;
+    const ISOLATION: f32 = 0.5;
+    pub const MAX_PASSES: usize = 4;
+    const RING_OFFSETS: [(isize, isize); 8] = [
+        (-RING, -RING),
+        (-RING, 0),
+        (-RING, RING),
+        (0, -RING),
+        (0, RING),
+        (RING, -RING),
+        (RING, 0),
+        (RING, RING),
+    ];
+
+    /// Robust per-pixel noise of the green plane, from horizontal second differences.
+    fn noise_sigma(img: &Image) -> f64 {
+        let w = img.width;
+        let g = |y: usize, x: usize| img.data[(y * w + x) * 3 + 1];
+        let mut d = Vec::new();
+        for y in (0..img.height).step_by(16) {
+            for x in 1..w - 1 {
+                d.push(g(y, x) - 0.5 * (g(y, x - 1) + g(y, x + 1)));
+            }
+        }
+        let m = median(&mut d.clone());
+        let mut a: Vec<f32> = d.iter().map(|v| (v - m).abs()).collect();
+        1.4826 * median(&mut a) as f64 / 1.5f64.sqrt()
+    }
+
+    fn block_background(img: &Image) -> (usize, usize, Vec<f32>) {
+        let (hb, wb) = (img.height / BLOCK, img.width / BLOCK);
+        let w = img.width;
+        let mut blocks = vec![0f32; hb * wb];
+        for by in 0..hb {
+            for bx in 0..wb {
+                let mut s = 0f32;
+                for dy in 0..BLOCK {
+                    for dx in 0..BLOCK {
+                        s += img.data[((by * BLOCK + dy) * w + bx * BLOCK + dx) * 3 + 1];
+                    }
+                }
+                blocks[by * wb + bx] = s / (BLOCK * BLOCK) as f32;
+            }
+        }
+        let mut out = blocks.clone();
+        for by in 0..hb {
+            for bx in 0..wb {
+                let mut m = out[by * wb + bx];
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        let y = (by as isize + dy).clamp(0, hb as isize - 1) as usize;
+                        let x = (bx as isize + dx).clamp(0, wb as isize - 1) as usize;
+                        m = m.min(blocks[y * wb + x]);
+                    }
+                }
+                out[by * wb + bx] = m;
+            }
+        }
+        (hb, wb, out)
+    }
+
+    /// Spot centres (row, column), row-major.
+    fn find(img: &Image, sigma: f32, ratio: f32) -> Vec<(usize, usize)> {
+        let (w, h) = (img.width, img.height);
+        let g = |y: usize, x: usize| img.data[(y * w + x) * 3 + 1];
+        let noise = noise_sigma(img).max(1e-6);
+        let sn = (sigma as f64 * noise) as f32;
+        let noise32 = noise as f32;
+        let (hb, wb, bg) = block_background(img);
+        let mut out = Vec::new();
+        for y in 0..hb * BLOCK {
+            for x in 0..wb * BLOCK {
+                let b = bg[(y / BLOCK) * wb + x / BLOCK];
+                let v = g(y, x);
+                if !(v > ratio * b.max(noise32) && v - b > sn) {
+                    continue;
+                }
+                let r = RING as usize;
+                if y < r || y >= h - r || x < r || x >= w - r {
+                    continue;
+                }
+                let at = |dy: isize, dx: isize| {
+                    g((y as isize + dy) as usize, (x as isize + dx) as usize)
+                };
+                let mut s = RING_OFFSETS.map(|(dy, dx)| at(dy, dx));
+                let smax = s.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let ring = median(&mut s);
+                let mut ok = v - ring > sn && v > ratio * ring.max(noise32) && smax < ISOLATION * v;
+                for dy in -PATCH..=PATCH {
+                    for dx in -PATCH..=PATCH {
+                        ok &= v >= at(dy, dx);
+                    }
+                }
+                if ok {
+                    out.push((y, x));
+                }
+            }
+        }
+        out
+    }
+
+    /// Repairs `img` in place; returns the number of spots replaced.
+    pub fn remove(img: &mut Image, sigma: f32, ratio: f32) -> usize {
+        let w = img.width;
+        let mut total = 0;
+        for _ in 0..MAX_PASSES {
+            let spots = find(img, sigma, ratio);
+            if spots.is_empty() {
+                break;
+            }
+            let rings: Vec<[f32; 3]> = spots
+                .iter()
+                .map(|&(y, x)| {
+                    [0, 1, 2].map(|c| {
+                        let mut s = RING_OFFSETS.map(|(dy, dx)| {
+                            let (yy, xx) = ((y as isize + dy) as usize, (x as isize + dx) as usize);
+                            img.data[(yy * w + xx) * 3 + c]
+                        });
+                        median(&mut s)
+                    })
+                })
+                .collect();
+            for dy in -PATCH..=PATCH {
+                for dx in -PATCH..=PATCH {
+                    for (&(y, x), ring) in spots.iter().zip(&rings) {
+                        let (yy, xx) = ((y as isize + dy) as usize, (x as isize + dx) as usize);
+                        img.data[(yy * w + xx) * 3..][..3].copy_from_slice(ring);
+                    }
+                }
+            }
+            total += spots.len();
+        }
+        total
+    }
+}
+
+/// Orientation tag to (quarter turns counter-clockwise, mirror first).
+fn orientation_steps(o: u32) -> (usize, bool) {
+    match o {
+        2 => (0, true),
+        3 => (2, false),
+        4 => (2, true),
+        5 => (1, true),
+        6 => (3, false),
+        7 => (3, true),
+        8 => (1, false),
+        _ => (0, false),
+    }
+}
+
+/// Applies `m` to every pixel and turns the frame upright in the same pass.
+pub fn apply_matrix_oriented(img: &Image, m: &M64, orientation: u32) -> Image {
+    let (k, flip) = orientation_steps(orientation);
+    let (w, h) = (img.width, img.height);
+    let (ow, oh) = if k % 2 == 1 { (h, w) } else { (w, h) };
+    let m32 = m.map(|r| r.map(|v| v as f32));
+    let mut out = Image::uninit(ow, oh);
+    let src = &img.data;
+    parallel::for_chunks(&mut out.data, ow * 3, |start, row: &mut [f32]| {
+        let y = start / (ow * 3);
+        for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (sy, sx) = match k {
+                1 => (x, w - 1 - y),
+                2 => (h - 1 - y, w - 1 - x),
+                3 => (h - 1 - x, y),
+                _ => (y, x),
+            };
+            let sx = if flip { w - 1 - sx } else { sx };
+            let p = &src[(sy * w + sx) * 3..][..3];
+            for c in 0..3 {
+                o[c] = p[0] * m32[c][0] + p[1] * m32[c][1] + p[2] * m32[c][2];
+            }
+        }
+    });
+    out
+}
+
+/// What went into a scene frame, for display and debugging.
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub camera: Camera,
+    pub auto_ev: f64,
+    pub exposure_scale: f64,
+    pub hot_pixels: usize,
+}
+
+/// Camera RGB normalized, with hot pixels repaired on long exposures.
+pub fn camera_linear(raw: &Raw, p: &Params) -> (Image, usize) {
+    let mut lin = raw.linear();
+    let mut hot = 0;
+    if p.hot_pixel_sigma > 0.0
+        && raw.md.exposure_time.unwrap_or(0.0) >= p.hot_pixel_min_exposure_s as f64
+    {
+        hot = hot::remove(&mut lin, p.hot_pixel_sigma, p.hot_pixel_ratio);
+    }
+    (lin, hot)
+}
+
+/// Scene-referred ACEScg with exposure applied, upright.
+pub fn scene_linear(raw: &Raw, p: &Params) -> (Image, Info) {
+    let (lin, hot_pixels) = camera_linear(raw, p);
+    from_linear(&lin, &raw.md, p, hot_pixels)
+}
+
+/// The colour and exposure part of `scene_linear`, for a frame already normalized.
+pub fn from_linear(lin: &Image, md: &Metadata, p: &Params, hot_pixels: usize) -> (Image, Info) {
+    let (m, camera) = camera_to_acescg(md, p);
+    let baseline = 2f64.powf(md.baseline_exposure);
+    let auto_ev = auto_exposure(lin, camera.matrix[1], baseline, p);
+    let exposure_scale = baseline * 2f64.powf(auto_ev + p.exposure_ev as f64);
+    let ws = apply_matrix_oriented(lin, &scale(&m, exposure_scale), md.orientation);
+    (
+        ws,
+        Info {
+            camera,
+            auto_ev,
+            exposure_scale,
+            hot_pixels,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn robertson_matches_reference_values() {
+        // colour-science doctest values
+        let (t, duv) = xy_to_cct(uv_to_xy([0.193741375998230, 0.315221043940594]));
+        assert!((t - 6500.0162).abs() < 1e-3 && (duv - 0.0083333289).abs() < 1e-8);
+        let uv = xy_to_uv(cct_to_xy(6_500.008_137_819_906, 0.008333331244225));
+        assert!((uv[0] - 0.1937413).abs() < 1e-7 && (uv[1] - 0.3152210).abs() < 1e-7);
+    }
+
+    #[test]
+    fn inverse_and_bradford_identity() {
+        let m = [[2.0, 1.0, 0.5], [0.1, 3.0, 0.2], [0.3, 0.4, 1.5]];
+        let p = mul(&m, &inv(&m));
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((p[i][j] - EYE[i][j]).abs() < 1e-12);
+            }
+        }
+        let b = bradford(D50_XY, D50_XY);
+        assert!((b[0][0] - 1.0).abs() < 1e-12 && b[0][1].abs() < 1e-12);
+    }
+
+    #[test]
+    fn orientation_6_turns_clockwise() {
+        // 2 x 1 frame: pixel 0 then pixel 1 on one row; after a clockwise turn, column of 2.
+        let img = Image::from_vec(2, 1, vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let out = apply_matrix_oriented(&img, &EYE, 6);
+        assert_eq!((out.width, out.height), (1, 2));
+        assert_eq!((out.data[0], out.data[3]), (1.0, 2.0));
+    }
+}

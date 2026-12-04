@@ -3,6 +3,7 @@
 
 pub mod buf;
 pub mod color;
+pub mod dng;
 pub mod finish;
 pub mod grain;
 pub mod halation;
@@ -15,3 +16,4 @@ pub mod parallel;
 pub mod params;
 pub mod pipeline;
 pub mod resample;
+pub mod scene;

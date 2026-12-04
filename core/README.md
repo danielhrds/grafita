@@ -16,6 +16,13 @@ used (largest difference in float and in 8-bit output).
 | grain | `grain` | own random numbers; same standard deviation per tone band as the reference |
 | whole film render | `pipeline` | 8-bit 1 level in under 0.01 % of pixels without grain |
 
+Input comes straight from the DNG: `dng` reads the TIFF structure and the colour, crop and
+opcode tags of LinearRaw files and decodes their JPEG XL image data (pixel-identical to the
+reference reader on lossless files); `scene` turns the samples into upright, exposed ACEScg with
+the DNG colour model (interpolated ForwardMatrix, AsShotNeutral white), the white balance
+controls, automatic exposure and hot pixel repair on long exposures (relative difference to the
+reference under 4e-4, same exposure and same hot pixels).
+
 `pipeline::Preview` is the interactive render: the frame is reduced once (sizes in the
 parameters are fractions of the long side, so a reduced frame renders as a reduced copy of the
 full render) and every step keeps its result, so moving a slider re-runs only the steps that
@@ -40,6 +47,8 @@ cargo test --release
 cargo build --release --target aarch64-linux-android   # needs the Android NDK linker
 ```
 
+- `inspo-dng IN.dng OUT.npy [PARAMS] [key=value ...]` writes the scene-linear frame of a DNG
+  (or its cropped integer samples when OUT ends in `.raw.npy`) and prints the decode times.
 - `inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
   scene-linear frame and prints the time of each stage. PARAMS is a file of `key = value` lines.
 - `inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]` reduces a frame, renders it
@@ -48,4 +57,4 @@ cargo build --release --target aarch64-linux-android   # needs the Android NDK l
   (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
 - `inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
 
-No dependencies outside the standard library; threads come from `std::thread::scope`.
+One dependency, `jxl-oxide`, for JPEG XL; everything else is the standard library.

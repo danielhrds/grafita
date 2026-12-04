@@ -1,0 +1,571 @@
+//! Reader for LinearRaw DNG files (demosaiced RGB, as written by Samsung Expert RAW): TIFF
+//! structure, the DNG colour and crop tags, and JPEG XL decoding of the image data. Produces
+//! camera RGB normalized so that black is 0 and WhiteLevel is 1, cropped to ActiveArea and then
+//! DefaultCrop, in sensor orientation.
+
+use std::io;
+
+use crate::{image::Image, parallel};
+
+pub const PHOTOMETRIC_LINEAR_RAW: u32 = 34892;
+pub const COMPRESSION_JPEG_XL: u32 = 52546;
+
+pub type M64 = [[f64; 3]; 3];
+
+fn bad(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+}
+
+#[derive(Clone, Copy)]
+struct Tiff<'a> {
+    b: &'a [u8],
+    le: bool,
+}
+
+impl<'a> Tiff<'a> {
+    fn bytes(&self, at: usize, n: usize) -> io::Result<&'a [u8]> {
+        self.b
+            .get(at..at.checked_add(n).ok_or_else(|| bad("offset overflow"))?)
+            .ok_or_else(|| bad("truncated file"))
+    }
+
+    fn u16(&self, at: usize) -> io::Result<u16> {
+        let s: [u8; 2] = self.bytes(at, 2)?.try_into().unwrap();
+        Ok(if self.le {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        })
+    }
+
+    fn u32(&self, at: usize) -> io::Result<u32> {
+        let s: [u8; 4] = self.bytes(at, 4)?.try_into().unwrap();
+        Ok(if self.le {
+            u32::from_le_bytes(s)
+        } else {
+            u32::from_be_bytes(s)
+        })
+    }
+
+    fn u64(&self, at: usize) -> io::Result<u64> {
+        let s: [u8; 8] = self.bytes(at, 8)?.try_into().unwrap();
+        Ok(if self.le {
+            u64::from_le_bytes(s)
+        } else {
+            u64::from_be_bytes(s)
+        })
+    }
+
+    fn ifd(&self, at: usize) -> io::Result<Vec<Entry<'a>>> {
+        let n = self.u16(at)? as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let e = at + 2 + 12 * i;
+            let (tag, typ, count) = (self.u16(e)?, self.u16(e + 2)?, self.u32(e + 4)? as usize);
+            let size = match typ {
+                1 | 2 | 6 | 7 => 1,
+                3 | 8 => 2,
+                4 | 9 | 11 | 13 => 4,
+                5 | 10 | 12 => 8,
+                _ => continue,
+            };
+            let len = size * count;
+            let data = if len <= 4 {
+                self.bytes(e + 8, len)?
+            } else {
+                self.bytes(self.u32(e + 8)? as usize, len)?
+            };
+            out.push(Entry {
+                tiff: *self,
+                tag,
+                typ,
+                count,
+                data,
+            });
+        }
+        Ok(out)
+    }
+}
+
+struct Entry<'a> {
+    tiff: Tiff<'a>,
+    tag: u16,
+    typ: u16,
+    count: usize,
+    data: &'a [u8],
+}
+
+impl Entry<'_> {
+    /// Numeric values; rationals as numerator / denominator.
+    fn nums(&self) -> io::Result<Vec<f64>> {
+        let t = Tiff {
+            b: self.data,
+            le: self.tiff.le,
+        };
+        (0..self.count)
+            .map(|i| {
+                Ok(match self.typ {
+                    1 | 7 => self.data[i] as f64,
+                    6 => self.data[i] as i8 as f64,
+                    3 => t.u16(2 * i)? as f64,
+                    8 => t.u16(2 * i)? as i16 as f64,
+                    4 | 13 => t.u32(4 * i)? as f64,
+                    9 => t.u32(4 * i)? as i32 as f64,
+                    5 => t.u32(8 * i)? as f64 / t.u32(8 * i + 4)? as f64,
+                    10 => t.u32(8 * i)? as i32 as f64 / t.u32(8 * i + 4)? as i32 as f64,
+                    11 => f32::from_bits(t.u32(4 * i)?) as f64,
+                    12 => f64::from_bits(t.u64(8 * i)?),
+                    _ => return Err(bad("not a numeric tag")),
+                })
+            })
+            .collect()
+    }
+
+    fn num(&self) -> io::Result<f64> {
+        self.nums()?
+            .first()
+            .copied()
+            .ok_or_else(|| bad("empty tag"))
+    }
+
+    fn text(&self) -> String {
+        let s = self.data.split(|&c| c == 0).next().unwrap_or(&[]);
+        String::from_utf8_lossy(s).trim().to_string()
+    }
+}
+
+fn find<'a, 'b>(ifd: &'b [Entry<'a>], tag: u16) -> Option<&'b Entry<'a>> {
+    ifd.iter().find(|e| e.tag == tag)
+}
+
+/// One opcode of an OpcodeList tag (always big-endian).
+#[derive(Clone, Debug)]
+pub struct Opcode {
+    pub id: u32,
+    pub flags: u32,
+    pub data: Vec<u8>,
+}
+
+impl Opcode {
+    pub fn optional(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
+    /// A GainMap whose gains are all 1 changes nothing.
+    pub fn is_identity_gain_map(&self) -> bool {
+        let d = &self.data;
+        let be = |at: usize| {
+            d.get(at..at + 4)
+                .map(|s| u32::from_be_bytes(s.try_into().unwrap()))
+        };
+        let (Some(nv), Some(nh), Some(planes)) = (be(32), be(36), be(72)) else {
+            return false;
+        };
+        let n = nv as usize * nh as usize * planes as usize;
+        self.id == 9 && (0..n).all(|i| be(76 + 4 * i).is_some_and(|g| f32::from_bits(g) == 1.0))
+    }
+}
+
+fn opcode_list(blob: &[u8]) -> io::Result<Vec<Opcode>> {
+    let t = Tiff { b: blob, le: false };
+    let count = t.u32(0)? as usize;
+    let mut at = 4;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (id, flags, size) = (t.u32(at)?, t.u32(at + 8)?, t.u32(at + 12)? as usize);
+        out.push(Opcode {
+            id,
+            flags,
+            data: t.bytes(at + 16, size)?.to_vec(),
+        });
+        at += 16 + size;
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+pub struct Metadata {
+    pub make: String,
+    pub model: String,
+    pub unique_camera_model: String,
+    pub width: usize,
+    pub height: usize,
+    pub bits_per_sample: u32,
+    pub compression: u32,
+    pub orientation: u32,
+    /// BlackLevel repeat pattern: rows, columns, then rows * columns * 3 values.
+    pub black_dim: (usize, usize),
+    pub black: Vec<f64>,
+    pub white: [f64; 3],
+    pub as_shot_neutral: [f64; 3],
+    pub baseline_exposure: f64,
+    pub color_matrix: [Option<M64>; 2],
+    pub forward_matrix: [Option<M64>; 2],
+    pub camera_calibration: [Option<M64>; 2],
+    pub calibration_illuminant: [u32; 2],
+    pub analog_balance: [f64; 3],
+    /// top, left, bottom, right
+    pub active_area: [usize; 4],
+    /// origin x, origin y, width, height
+    pub default_crop: [usize; 4],
+    pub opcodes: Vec<(String, Vec<Opcode>)>,
+    pub iso: Option<u32>,
+    pub exposure_time: Option<f64>,
+    pub f_number: Option<f64>,
+}
+
+fn matrix(ifd: &[Entry], tag: u16) -> io::Result<Option<M64>> {
+    let Some(e) = find(ifd, tag) else {
+        return Ok(None);
+    };
+    let v = e.nums()?;
+    if v.len() != 9 {
+        return Err(bad(format!("tag {tag}: expected a 3x3 matrix")));
+    }
+    Ok(Some([
+        [v[0], v[1], v[2]],
+        [v[3], v[4], v[5]],
+        [v[6], v[7], v[8]],
+    ]))
+}
+
+fn vec3(ifd: &[Entry], tag: u16) -> io::Result<Option<[f64; 3]>> {
+    let Some(e) = find(ifd, tag) else {
+        return Ok(None);
+    };
+    let v = e.nums()?;
+    match v.len() {
+        1 => Ok(Some([v[0]; 3])),
+        3 => Ok(Some([v[0], v[1], v[2]])),
+        _ => Err(bad(format!("tag {tag}: expected 3 values"))),
+    }
+}
+
+struct Layout {
+    /// (offset, byte count, x, y, width, height) of each strip or tile
+    segments: Vec<(usize, usize, usize, usize, usize, usize)>,
+}
+
+/// Reads the main image IFD of a DNG file: metadata, plus where the image data is.
+fn parse(b: &[u8]) -> io::Result<(Metadata, Layout)> {
+    let le = match b.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
+        _ => return Err(bad("not a TIFF file")),
+    };
+    let t = Tiff { b, le };
+    if t.u16(2)? != 42 {
+        return Err(bad("not a TIFF file"));
+    }
+    let ifd0 = t.ifd(t.u32(4)? as usize)?;
+    if find(&ifd0, 50706).is_none() {
+        return Err(bad("not a DNG (no DNGVersion tag)"));
+    }
+    // The raw image is IFD 0 or one of its SubIFDs: the one with NewSubFileType 0.
+    let mut main = None;
+    let full_res = |ifd: &[Entry]| {
+        find(ifd, 254)
+            .map_or(Ok(0.0), |e| e.num())
+            .map(|v| v == 0.0)
+    };
+    if full_res(&ifd0)? {
+        main = Some(t.ifd(t.u32(4)? as usize)?);
+    } else if let Some(subs) = find(&ifd0, 330) {
+        for off in subs.nums()? {
+            let ifd = t.ifd(off as usize)?;
+            if full_res(&ifd)? {
+                main = Some(ifd);
+                break;
+            }
+        }
+    }
+    let img = main.ok_or_else(|| bad("no full-resolution image"))?;
+    let num = |tag: u16| find(&img, tag).map(|e| e.num()).transpose();
+    let need = |tag: u16| num(tag)?.ok_or_else(|| bad(format!("missing tag {tag}")));
+
+    let photometric = need(262)? as u32;
+    if photometric != PHOTOMETRIC_LINEAR_RAW {
+        return Err(bad(format!(
+            "photometric {photometric} not supported, only LinearRaw"
+        )));
+    }
+    for (tag, name) in [
+        (50712, "LinearizationTable"),
+        (50715, "BlackLevelDeltaH"),
+        (50716, "BlackLevelDeltaV"),
+    ] {
+        if find(&img, tag).is_some() {
+            return Err(bad(format!("{name} not supported yet")));
+        }
+    }
+    let samples = num(277)?.unwrap_or(1.0) as usize;
+    if samples != 3 {
+        return Err(bad(format!("{samples} samples per pixel, expected 3")));
+    }
+    if num(284)?.unwrap_or(1.0) != 1.0 {
+        return Err(bad("planar layout not supported"));
+    }
+    let (width, height) = (need(256)? as usize, need(257)? as usize);
+
+    let mut segments = Vec::new();
+    if let (Some(offs), Some(counts)) = (find(&img, 324), find(&img, 325)) {
+        let (tw, th) = (need(322)? as usize, need(323)? as usize);
+        let across = width.div_ceil(tw);
+        for (i, (o, n)) in offs.nums()?.into_iter().zip(counts.nums()?).enumerate() {
+            let (x, y) = ((i % across) * tw, (i / across) * th);
+            segments.push((o as usize, n as usize, x, y, tw, th));
+        }
+    } else {
+        let offs = find(&img, 273)
+            .ok_or_else(|| bad("no image data"))?
+            .nums()?;
+        let counts = find(&img, 279)
+            .ok_or_else(|| bad("no strip sizes"))?
+            .nums()?;
+        let rows = num(278)?.map_or(height, |r| (r as usize).min(height));
+        for (i, (o, n)) in offs.into_iter().zip(counts).enumerate() {
+            segments.push((o as usize, n as usize, 0, i * rows, width, rows));
+        }
+    }
+
+    let (br, bc) = match find(&img, 50713) {
+        Some(e) => {
+            let v = e.nums()?;
+            (v[0] as usize, v[1] as usize)
+        }
+        None => (1, 1),
+    };
+    let black = match find(&img, 50714) {
+        None => vec![0.0; br * bc * 3],
+        Some(e) => {
+            let v = e.nums()?;
+            if v.len() == 1 {
+                vec![v[0]; br * bc * 3]
+            } else if v.len() == br * bc * 3 {
+                v
+            } else if v.len() == br * bc {
+                v.iter().flat_map(|&x| [x; 3]).collect()
+            } else {
+                return Err(bad("BlackLevel size does not match BlackLevelRepeatDim"));
+            }
+        }
+    };
+    let active = match find(&img, 50829) {
+        Some(e) => {
+            let v = e.nums()?;
+            [v[0] as usize, v[1] as usize, v[2] as usize, v[3] as usize]
+        }
+        None => [0, 0, height, width],
+    };
+    let crop = match (find(&img, 50719), find(&img, 50720)) {
+        (Some(o), Some(s)) => {
+            let (o, s) = (o.nums()?, s.nums()?);
+            [o[0] as usize, o[1] as usize, s[0] as usize, s[1] as usize]
+        }
+        _ => [0, 0, active[3] - active[1], active[2] - active[0]],
+    };
+
+    // Colour tags live in IFD 0 even when the raw image is a SubIFD.
+    let mut opcodes = Vec::new();
+    for (tag, name) in [
+        (51008, "OpcodeList1"),
+        (51009, "OpcodeList2"),
+        (51022, "OpcodeList3"),
+    ] {
+        if let Some(e) = find(&img, tag) {
+            opcodes.push((name.to_string(), opcode_list(e.data)?));
+        }
+    }
+    let exif = match find(&ifd0, 34665) {
+        Some(e) => t.ifd(e.num()? as usize)?,
+        None => Vec::new(),
+    };
+    let exif_num = |tag: u16| find(&exif, tag).map(|e| e.num()).transpose();
+    let text = |tag: u16| find(&ifd0, tag).map(|e| e.text()).unwrap_or_default();
+    let ill = |tag: u16| {
+        find(&ifd0, tag)
+            .map_or(Ok(0.0), |e| e.num())
+            .map(|v| v as u32)
+    };
+
+    let md = Metadata {
+        make: text(271),
+        model: text(272),
+        unique_camera_model: text(50708),
+        width,
+        height,
+        bits_per_sample: need(258)? as u32,
+        compression: num(259)?.unwrap_or(1.0) as u32,
+        orientation: find(&ifd0, 274).map_or(Ok(1.0), |e| e.num())? as u32,
+        black_dim: (br, bc),
+        black,
+        white: vec3(&img, 50717)?.ok_or_else(|| bad("missing WhiteLevel"))?,
+        as_shot_neutral: vec3(&ifd0, 50728)?.ok_or_else(|| bad("missing AsShotNeutral"))?,
+        baseline_exposure: find(&ifd0, 50730).map_or(Ok(0.0), |e| e.num())?,
+        color_matrix: [matrix(&ifd0, 50721)?, matrix(&ifd0, 50722)?],
+        forward_matrix: [matrix(&ifd0, 50964)?, matrix(&ifd0, 50965)?],
+        camera_calibration: [matrix(&ifd0, 50723)?, matrix(&ifd0, 50724)?],
+        calibration_illuminant: [ill(50778)?, ill(50779)?],
+        analog_balance: vec3(&ifd0, 50727)?.unwrap_or([1.0; 3]),
+        active_area: active,
+        default_crop: crop,
+        opcodes,
+        iso: exif_num(34855)?.map(|v| v as u32),
+        exposure_time: exif_num(33434)?,
+        f_number: exif_num(33437)?,
+    };
+    if md.color_matrix[0].is_none() {
+        return Err(bad("missing ColorMatrix1"));
+    }
+    Ok((md, Layout { segments }))
+}
+
+/// Fails on opcodes that would change the image and are not implemented.
+fn check_opcodes(md: &Metadata) -> io::Result<()> {
+    for (list, ops) in &md.opcodes {
+        for op in ops {
+            if !(op.optional() || op.is_identity_gain_map()) {
+                return Err(bad(format!(
+                    "{list} contains non-optional opcode {}, not implemented",
+                    op.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decodes one JPEG XL codestream into integer samples (3 per pixel, row-major).
+fn decode_jxl(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
+    let image = jxl_oxide::JxlImage::builder()
+        .read(data)
+        .map_err(|e| bad(format!("JPEG XL: {e}")))?;
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    // The codestream's own depth, which can differ from the TIFF BitsPerSample.
+    let bits = image.image_header().metadata.bit_depth.bits_per_sample();
+    let render = image
+        .render_frame(0)
+        .map_err(|e| bad(format!("JPEG XL: {e}")))?;
+    let mut stream = render.stream_no_alpha();
+    if stream.channels() != 3 {
+        return Err(bad(format!(
+            "JPEG XL tile has {} channels",
+            stream.channels()
+        )));
+    }
+    let mut out = vec![0u16; w * h * 3];
+    stream.write_to_buffer(&mut out);
+    // Samples come back rescaled from the codestream's bit depth to 16 bits. Rounding the
+    // inverse scaling recovers them exactly: the 16-bit rounding error is at most half a step
+    // there, which shrinks below a quarter of a step at the lower depth.
+    if bits < 16 {
+        let k = ((1u32 << bits) - 1) as f32 / 65535.0;
+        parallel::for_chunks(&mut out, w * 3, |_, o: &mut [u16]| {
+            for v in o {
+                *v = (*v as f32 * k).round() as u16;
+            }
+        });
+    }
+    Ok((w, h, out))
+}
+
+#[derive(Clone)]
+pub struct Raw {
+    pub md: Metadata,
+    pub width: usize,
+    pub height: usize,
+    /// Integer samples cropped to ActiveArea, then DefaultCrop; 3 per pixel.
+    pub data: Vec<u16>,
+}
+
+/// Decodes the image data of a DNG file held in memory.
+pub fn read(b: &[u8]) -> io::Result<Raw> {
+    let (md, layout) = parse(b)?;
+    check_opcodes(&md)?;
+    if md.compression != COMPRESSION_JPEG_XL {
+        return Err(bad(format!(
+            "compression {} not supported, only JPEG XL",
+            md.compression
+        )));
+    }
+    let (w, h) = (md.width, md.height);
+    let mut full = Vec::new();
+    for &(off, n, x0, y0, sw, sh) in &layout.segments {
+        let data = b
+            .get(off..off + n)
+            .ok_or_else(|| bad("image data outside the file"))?;
+        let (tw, th, px) = decode_jxl(data)?;
+        if tw < sw.min(w - x0) || th < sh.min(h - y0) {
+            return Err(bad("JPEG XL tile smaller than its TIFF tile"));
+        }
+        if layout.segments.len() == 1 && (tw, th) == (w, h) {
+            full = px;
+            break;
+        }
+        if full.is_empty() {
+            full = vec![0u16; w * h * 3];
+        }
+        for y in 0..sh.min(h - y0) {
+            let cols = sw.min(w - x0) * 3;
+            let src = &px[y * tw * 3..][..cols];
+            full[((y0 + y) * w + x0) * 3..][..cols].copy_from_slice(src);
+        }
+    }
+
+    let [top, left, bottom, right] = md.active_area;
+    let [ox, oy, cw, ch] = md.default_crop;
+    if bottom > h || right > w || ox + cw > right - left || oy + ch > bottom - top {
+        return Err(bad("crop outside the image"));
+    }
+    // Crop in place: every kept row moves to an earlier or equal position.
+    for y in 0..ch {
+        let row = (top + oy + y) * w + left + ox;
+        full.copy_within(row * 3..(row + cw) * 3, y * cw * 3);
+    }
+    full.truncate(cw * ch * 3);
+    full.shrink_to_fit();
+    let data = full;
+    Ok(Raw {
+        md,
+        width: cw,
+        height: ch,
+        data,
+    })
+}
+
+/// Reads only the metadata of a DNG file held in memory.
+pub fn metadata(b: &[u8]) -> io::Result<Metadata> {
+    Ok(parse(b)?.0)
+}
+
+impl Raw {
+    /// Camera RGB with black at 0 and WhiteLevel at 1, not clipped.
+    pub fn linear(&self) -> Image {
+        let md = &self.md;
+        let (br, bc) = md.black_dim;
+        let any_black = md.black.iter().any(|&v| v != 0.0);
+        let mut scale = [0f32; 3];
+        for (c, s) in scale.iter_mut().enumerate() {
+            let mean = if any_black {
+                (0..br * bc).map(|i| md.black[i * 3 + c]).sum::<f64>() / (br * bc) as f64
+            } else {
+                0.0
+            };
+            *s = (md.white[c] - mean) as f32;
+        }
+        let black: Vec<f32> = md.black.iter().map(|&v| v as f32).collect();
+        let w = self.width;
+        let mut img = Image::uninit(w, self.height);
+        let src = &self.data;
+        parallel::for_chunks(&mut img.data, w * 3, |start, out: &mut [f32]| {
+            for (i, o) in out.iter_mut().enumerate() {
+                let k = start + i;
+                let (p, c) = (k / 3, k % 3);
+                let (y, x) = (p / w, p % w);
+                let b = black[((y % br) * bc + x % bc) * 3 + c];
+                *o = (src[k] as f32 - b) / scale[c];
+            }
+        });
+        img
+    }
+}
