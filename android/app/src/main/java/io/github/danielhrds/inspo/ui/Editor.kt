@@ -239,11 +239,11 @@ fun Editor(
                         .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.compare, Palette.ink) }
-                if (holding) Tag("ORIGINAL", Palette.ink, Color.White, Modifier.align(Alignment.TopStart).padding(10.dp))
+                if (holding) Tag("Original", Palette.ink, Color.White, Modifier.align(Alignment.TopStart).padding(10.dp))
                 toast?.let {
                     Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
                         .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        Txt(it, Ty.caption, color = Color.White)
+                        Txt(it, Ty.label, color = Color.White)
                     }
                 }
             }
@@ -274,14 +274,14 @@ private fun Header(
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { RoundIcon(Icons.back, "Voltar à galeria", onBack) }
         Column(Modifier.widthIn(max = 180.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Txt(name, Ty.labelStrong.copy(fontSize = Ty.value.fontSize), maxLines = 1)
+            Txt(name, Ty.labelStrong, maxLines = 1)
             Row(
                 Modifier.height(26.dp).clip(RoundedCornerShape(13.dp)).tap("Trocar o preset", onClick = onPreset).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (unsaved) Dot(Palette.accent, 6.dp)
-                Txt(preset, Ty.captionStrong.copy(letterSpacing = Ty.caption.letterSpacing), color = Palette.accent, maxLines = 1)
+                Txt(preset, Ty.section, color = Palette.accent, maxLines = 1)
                 Icon(Icons.down, Palette.accent, size = 12.dp)
             }
         }
@@ -301,7 +301,7 @@ private fun CircleAction(icon: ImageVector, description: String, onClick: () -> 
             Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).size(20.dp).clip(CircleShape)
                 .background(Palette.surface).padding(2.dp).clip(CircleShape).background(Palette.accent),
             contentAlignment = Alignment.Center,
-        ) { Txt("$badge", Ty.captionStrong.copy(fontSize = Ty.caption.fontSize * 11 / 12), color = Color.White) }
+        ) { Txt("$badge", Ty.tag, color = Color.White) }
     }
 }
 
@@ -360,15 +360,15 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
                             ) {
                                 Txt(title, Ty.labelStrong, Modifier.weight(1f))
                                 if (touched > 0) Tag("sets mexem em $touched", Palette.accentSoft, Palette.accentDeep)
-                                Txt("${keys.size}", Ty.caption, color = Palette.muted)
+                                Txt("${keys.size}", Ty.value, color = Palette.muted)
                                 Icon(if (open) Icons.up else Icons.down, Palette.muted, size = 16.dp)
                             }
                             if (open) {
+                                for (k in keys) SliderRow(k, edit, ui, onDrag, thin = true)
                                 if (keys.any { Specs[it].atOpen }) Txt(
                                     "Os marcados com “ao abrir” valem quando a foto é aberta: ao soltar, ela é reaberta.",
-                                    Ty.caption, Modifier.padding(bottom = 6.dp), color = Palette.muted,
+                                    Ty.helper, Modifier.padding(top = 6.dp),
                                 )
-                                for (k in keys) SliderRow(k, edit, ui, onDrag, thin = true)
                                 Spacer(Modifier.height(10.dp))
                             }
                         }
@@ -388,7 +388,7 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
     val changed = n > 0 || kotlin.math.abs(b.manual) > 1e-6f
     Column {
         Row(Modifier.height(if (thin) 28.dp else 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(text.label, if (thin) Ty.label.copy(fontSize = Ty.value.fontSize) else Ty.label,
+            Txt(text.label, Ty.label,
                 Modifier.tap("Voltar ao valor do preset e dos sets") { edit.manual.remove(key) }, maxLines = 1)
             Box(
                 Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${text.label} faz" }
@@ -463,7 +463,7 @@ private fun Fullscreen(
                 else -> "Preset + sets + seus ajustes. É o que vai ser exportado."
             }
             Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xD9FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                Txt(hint, Ty.caption, color = Palette.inkSoft)
+                Txt(hint, Ty.helper, color = Palette.inkSoft)
             }
         }
         Row(
@@ -474,7 +474,7 @@ private fun Fullscreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(Icons.up, Palette.ink, size = 16.dp)
-            Txt("Toque para os controles · segure para a original", Ty.caption.copy(fontSize = Ty.value.fontSize), maxLines = 1)
+            Txt("Mostrar os controles", Ty.labelStrong, maxLines = 1)
         }
     }
 }

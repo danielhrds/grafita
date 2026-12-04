@@ -41,6 +41,12 @@ val Inter = FontFamily(
     Font(R.font.inter_bold, FontWeight.Bold),
 )
 
+/**
+ * Text roles. Every text in the app uses one of these as is:
+ * - section: names a group or a form field, sentence case, above its content;
+ * - helper: explains the element right above it (a field, slider, button or list);
+ * - body: a paragraph that is the content itself (a control's description, a dialog's question).
+ */
 class Type(
     val display: TextStyle,
     val title: TextStyle,
@@ -48,9 +54,10 @@ class Type(
     val body: TextStyle,
     val label: TextStyle,
     val labelStrong: TextStyle,
-    val caption: TextStyle,
-    val captionStrong: TextStyle,
+    val section: TextStyle,
+    val helper: TextStyle,
     val value: TextStyle,
+    val tag: TextStyle,
 )
 
 private fun style(size: Int, weight: FontWeight, line: TextUnit = TextUnit.Unspecified, track: Double = 0.0) =
@@ -63,12 +70,13 @@ val InspoType = Type(
     display = style(30, FontWeight.Bold, 34.sp, -0.027),
     title = style(22, FontWeight.Bold, 28.sp, -0.018),
     heading = style(17, FontWeight.SemiBold, 22.sp),
-    body = style(15, FontWeight.Normal, 22.sp),
+    body = style(14, FontWeight.Normal, 20.sp).copy(color = Palette.inkSoft),
     label = style(14, FontWeight.Medium, 18.sp),
     labelStrong = style(14, FontWeight.SemiBold, 18.sp),
-    caption = style(12, FontWeight.Medium, 16.sp),
-    captionStrong = style(12, FontWeight.SemiBold, 16.sp, 0.04),
-    value = style(13, FontWeight.SemiBold, 16.sp).copy(fontFeatureSettings = "tnum"),
+    section = style(13, FontWeight.SemiBold, 18.sp).copy(color = Palette.muted),
+    helper = style(13, FontWeight.Normal, 18.sp).copy(color = Palette.muted),
+    value = style(13, FontWeight.SemiBold, 18.sp).copy(fontFeatureSettings = "tnum"),
+    tag = style(12, FontWeight.SemiBold, 16.sp),
 )
 
 object Space {

@@ -125,7 +125,7 @@ private fun ColumnScope.InfoContent(key: String, edit: EditState, close: () -> U
     val spec = Specs[key]
     val t = textOf(key)
     SheetHeader(t.label, close)
-    Txt(t.about, Ty.label.copy(fontWeight = Ty.body.fontWeight, lineHeight = Ty.label.lineHeight * 1.12f), color = Palette.inkSoft)
+    Txt(t.about, Ty.body)
     Column(Modifier.fillMaxWidth().border(1.dp, Palette.line, RoundedCornerShape(18.dp))) {
         Effect(Icons.arrowUp, "Subir", t.up)
         Divider()
@@ -146,14 +146,14 @@ private fun Effect(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
         }
         Column {
             Txt(title, Ty.labelStrong)
-            Txt(text, Ty.label.copy(fontWeight = Ty.body.fontWeight), color = Palette.inkSoft)
+            Txt(text, Ty.helper)
         }
     }
 }
 
 @Composable
 private fun Labeled(label: String, value: String) = Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-    Txt(label, Ty.caption.copy(fontSize = Ty.value.fontSize), color = Palette.muted)
+    Txt(label, Ty.helper)
     Txt(value, Ty.value)
 }
 
@@ -163,8 +163,7 @@ private fun Labeled(label: String, value: String) = Row(horizontalArrangement = 
 private fun ColumnScope.OriginContent(key: String, edit: EditState, close: () -> Unit) {
     val spec = Specs[key]
     val b = edit.breakdown(key)
-    SheetHeader("${textOf(key).label}  ${formatValue(spec, b.value)}", close, kicker = "De onde vem o valor")
-    if (b.sets.size > 1) Notice(Icons.warn, "${b.sets.size} sets mexem neste controle.", Palette.warnBg, Palette.warnInk)
+    SheetHeader(textOf(key).label, close, value = formatValue(spec, b.value))
     Column {
         Line(Palette.ink, "Preset ${edit.preset.name}", formatValue(spec, b.preset))
         for ((a, d, counts) in b.sets) Line(
@@ -174,18 +173,18 @@ private fun ColumnScope.OriginContent(key: String, edit: EditState, close: () ->
         Line(Palette.accent, "Ajuste manual", signed(spec, b.manual))
     }
     if (b.sets.size > 1) {
-        Txt("Quando há mais de um set", Ty.labelStrong.copy(fontSize = Ty.value.fontSize))
+        SectionLabel("Quando há mais de um set")
         val options = listOf<String?>(null) + b.sets.map { it.first.set.id }
-        Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Palette.canvas).padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.canvas).padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (o in options) {
                 val on = edit.only[key] == o
                 val label = if (o == null) "Somar todos" else "Usar só " + b.sets.first { it.first.set.id == o }.first.set.name
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
                         .background(if (on) Palette.surface else Color.Transparent)
                         .tap { if (o == null) edit.only.remove(key) else edit.only[key] = o }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) { Txt(label, Ty.labelStrong.copy(fontSize = Ty.value.fontSize), color = if (on) Palette.accent else Palette.inkSoft) }
+                ) { Txt(label, Ty.labelStrong, color = if (on) Palette.accent else Palette.inkSoft) }
             }
         }
     }
@@ -206,7 +205,7 @@ private fun Line(dot: Color, label: String, value: String, dim: Boolean = false)
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Dot(if (dim) Palette.handle else dot)
-            Txt(label, Ty.label.copy(fontWeight = Ty.body.fontWeight), Modifier.weight(1f), color = if (dim) Palette.faint else Palette.ink, maxLines = 1)
+            Txt(label, Ty.label, Modifier.weight(1f), color = if (dim) Palette.faint else Palette.ink, maxLines = 1)
             Txt(value, Ty.value, color = if (dim) Palette.faint else Palette.ink)
         }
         Divider()
@@ -220,7 +219,7 @@ private fun Notice(icon: androidx.compose.ui.graphics.vector.ImageVector, text: 
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(icon, ink, size = 16.dp)
-        Txt(text, Ty.caption.copy(fontSize = Ty.value.fontSize, lineHeight = Ty.label.lineHeight), color = ink)
+        Txt(text, Ty.helper, color = ink)
     }
 }
 
@@ -230,8 +229,8 @@ private fun Notice(icon: androidx.compose.ui.graphics.vector.ImageVector, text: 
 private fun ColumnScope.SetsContent(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Unit, close: () -> Unit) {
     SheetHeader("Sets", close)
     Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionLabel("Ativos · em camadas sobre o preset")
-        if (edit.active.isEmpty()) Txt("Nenhum set aplicado.", Ty.label, color = Palette.muted)
+        SectionLabel("Ativos")
+        if (edit.active.isEmpty()) Txt("Nenhum set aplicado.", Ty.helper)
         for (a in edit.active.toList()) ActiveCard(ui, edit, a, onDrag)
         val saved = ui.sets.filter { s -> edit.active.none { it.set.id == s.id } }
         if (saved.isNotEmpty()) SectionLabel("Salvos", Modifier.padding(top = 4.dp))
@@ -243,7 +242,7 @@ private fun ColumnScope.SetsContent(ui: EditorUi, edit: EditState, onDrag: (Bool
         ) {
             Column(Modifier.weight(1f)) {
                 Txt(s.name, Ty.labelStrong)
-                if (s.description.isNotEmpty()) Txt(s.description, Ty.caption, color = Palette.muted)
+                if (s.description.isNotEmpty()) Txt(s.description, Ty.helper)
             }
             Chip("Aplicar", { edit.active.add(ActiveSet(s, 1f, true)) }, background = Palette.accentSoft, color = Palette.accentDeep)
         }
@@ -260,8 +259,8 @@ private fun ActiveCard(ui: EditorUi, edit: EditState, a: ActiveSet, onDrag: (Boo
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Txt(a.set.name, Ty.labelStrong.copy(fontSize = Ty.body.fontSize))
-                if (a.set.description.isNotEmpty()) Txt(a.set.description, Ty.caption, color = Palette.muted)
+                Txt(a.set.name, Ty.labelStrong)
+                if (a.set.description.isNotEmpty()) Txt(a.set.description, Ty.helper)
             }
             Toggle(a.enabled, { a.enabled = it }, "Ligar ou desligar ${a.set.name}")
             RoundIcon(Icons.more, "Mais opções", { ui.menuFor = if (ui.menuFor == a.set.id) null else a.set.id },
@@ -276,22 +275,26 @@ private fun ActiveCard(ui: EditorUi, edit: EditState, a: ActiveSet, onDrag: (Boo
                 ui.menuFor = null
             }, color = Palette.danger)
         }
-        Row(Modifier.padding(top = 10.dp)) {
-            Txt("Intensidade", Ty.caption, Modifier.weight(1f), color = Palette.muted)
-            Txt("100 % = como foi salvo", Ty.caption, color = Palette.muted)
+        Row(Modifier.padding(top = 12.dp).height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("Intensidade", Ty.label, Modifier.weight(1f))
+            Txt(pct(a.amount), Ty.value, color = Palette.accent)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ValueSlider(
-                a.amount * 100f, 0f, 150f, { a.amount = (it / 5f).roundToInt() * 5f / 100f },
-                Modifier.weight(1f), mark = 100f, bipolar = false,
-                onStart = { onDrag(true) }, onEnd = { onDrag(false) }, description = "Intensidade de ${a.set.name}",
-            )
-            Txt(pct(a.amount), Ty.value, Modifier.width(48.dp), color = Palette.accent)
-        }
-        Txt(
-            a.set.offsets.entries.joinToString(" · ") { (k, d) -> textOf(k).label + " " + signed(Specs[k], d * a.amount) },
-            Ty.caption.copy(lineHeight = Ty.label.lineHeight), color = Palette.inkSoft,
+        ValueSlider(
+            a.amount * 100f, 0f, 150f, { a.amount = (it / 5f).roundToInt() * 5f / 100f },
+            mark = 100f, bipolar = false,
+            onStart = { onDrag(true) }, onEnd = { onDrag(false) }, description = "Intensidade de ${a.set.name}",
         )
+        Txt("100 % aplica o set como foi salvo.", Ty.helper)
+        // one row per control: wrapped "a · b · c" runs leave ragged gaps
+        Column(
+            Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.canvas)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            for ((k, d) in a.set.offsets) Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt(textOf(k).label, Ty.label, Modifier.weight(1f), color = Palette.inkSoft, maxLines = 1)
+                Txt(signed(Specs[k], d * a.amount), Ty.value)
+            }
+        }
     }
 }
 
@@ -300,10 +303,10 @@ private fun ActiveCard(ui: EditorUi, edit: EditState, a: ActiveSet, onDrag: (Boo
 @Composable
 fun Field(label: String, value: String, onChange: (String) -> Unit, minHeight: Dp = 48.dp, singleLine: Boolean = true, error: String? = null, hint: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Txt(label, Ty.labelStrong.copy(fontSize = Ty.value.fontSize))
+        SectionLabel(label)
         BasicTextField(
             value, onChange,
-            textStyle = Ty.label.copy(fontSize = Ty.body.fontSize, fontWeight = Ty.label.fontWeight, lineHeight = Ty.body.lineHeight),
+            textStyle = Ty.label,
             singleLine = singleLine,
             cursorBrush = SolidColor(Palette.accent),
             decorationBox = { inner ->
@@ -315,7 +318,7 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, minHeight: D
                 ) { inner() }
             },
         )
-        (error ?: hint)?.let { Txt(it, Ty.caption, color = if (error != null) Palette.danger else Palette.muted) }
+        (error ?: hint)?.let { Txt(it, Ty.helper, color = if (error != null) Palette.danger else Palette.muted) }
     }
 }
 
@@ -370,13 +373,20 @@ private fun SetCreatePage(ui: EditorUi, edit: EditState) {
         Field("Nome", name, { name = it })
         Field("Descrição curta", description, { description = it }, minHeight = 76.dp, singleLine = false,
             hint = "O que costuma acontecer, por exemplo “geralmente deixa os postes menos claros”.")
-        Segmented(listOf("Das mudanças da foto", "Do zero"), source, { source = it })
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Segmented(listOf("Das mudanças da foto", "Do zero"), source, { source = it })
+            Txt(
+                if (source == 0) "O set guarda quanto cada controle mudou em relação ao preset, por isso funciona com qualquer foto e qualquer preset."
+                else "Mova cada controle o quanto o set deve subir ou descer.",
+                Ty.helper,
+            )
+        }
         if (source == 0) {
-            if (changes.isEmpty()) Txt("Esta foto ainda não tem mudanças em relação ao preset.", Ty.label, color = Palette.muted)
+            if (changes.isEmpty()) Txt("Esta foto ainda não tem mudanças em relação ao preset.", Ty.helper)
             else Column {
                 Row {
-                    Txt("Mudanças desta foto", Ty.labelStrong.copy(fontSize = Ty.value.fontSize), Modifier.weight(1f))
-                    Txt("${offsets.size} de ${changes.size} escolhidas", Ty.caption, color = Palette.muted)
+                    SectionLabel("Mudanças desta foto", Modifier.weight(1f))
+                    Txt("${offsets.size} de ${changes.size}", Ty.value, color = Palette.muted)
                 }
                 for ((k, d, b) in changes) {
                     val on = picked[k] ?: true
@@ -399,7 +409,7 @@ private fun SetCreatePage(ui: EditorUi, edit: EditState) {
                         ) { if (on) Icon(Icons.check, Color.White, size = 14.dp) }
                         Column(Modifier.weight(1f)) {
                             Txt(textOf(k).label, Ty.label)
-                            Txt(from, Ty.caption, color = Palette.muted)
+                            Txt(from, Ty.helper)
                         }
                         Txt(signed(Specs[k], d), Ty.value, color = Palette.accent)
                     }
@@ -407,8 +417,6 @@ private fun SetCreatePage(ui: EditorUi, edit: EditState) {
                 }
             }
         } else {
-            Txt("Mova cada controle o quanto o set deve subir ou descer. Fica guardado o deslocamento, não o valor final.",
-                Ty.label.copy(fontWeight = Ty.body.fontWeight), color = Palette.inkSoft)
             val keys = if (showAll) Specs.all.filter { !it.atOpen }.map { it.key } else SECTIONS.flatMap { it.second }
             for (k in keys) {
                 val s = Specs[k]
@@ -424,8 +432,6 @@ private fun SetCreatePage(ui: EditorUi, edit: EditState) {
             }
             if (!showAll) GhostButton("Mostrar todos os controles", { showAll = true }, Modifier.fillMaxWidth())
         }
-        Txt("O set guarda quanto cada controle muda em relação ao preset, por isso funciona em qualquer foto e com qualquer preset.",
-            Ty.caption, color = Palette.muted)
     }
 }
 
@@ -437,8 +443,8 @@ private fun ColumnScope.PresetsContent(ui: EditorUi, edit: EditState, close: () 
     val active = edit.active.count { it.enabled }
     val manual = edit.manual.count { abs(it.value) > 1e-6f }
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFFF8F6FF))
-            .border(1.5.dp, Palette.accentMid, RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFFF8F6FF))
+            .border(1.5.dp, Palette.accentMid, RoundedCornerShape(14.dp))
             .tap { ui.target = null; ui.panel = Panel.SavePreset },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -447,13 +453,13 @@ private fun ColumnScope.PresetsContent(ui: EditorUi, edit: EditState, close: () 
         Txt("Salvar o estado atual como preset", Ty.labelStrong, color = Palette.accentDeep)
     }
     Txt("Preset, $active ${if (active == 1) "set" else "sets"} e $manual ${if (manual == 1) "ajuste manual" else "ajustes manuais"} viram valores fixos no novo preset.",
-        Ty.caption, Modifier.offset(y = (-4).dp), color = Palette.muted)
+        Ty.helper, Modifier.offset(y = (-6).dp))
     Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
         val (factory, own) = ui.presets.partition { it.factory }
         SectionLabel("De fábrica", Modifier.padding(vertical = 6.dp))
         for (p in factory) PresetRow(ui, edit, p)
         SectionLabel("Seus", Modifier.padding(top = 14.dp, bottom = 6.dp))
-        if (own.isEmpty()) Txt("Nenhum preset salvo ainda.", Ty.label, color = Palette.muted)
+        if (own.isEmpty()) Txt("Nenhum preset salvo ainda.", Ty.helper)
         for (p in own) PresetRow(ui, edit, p)
     }
 }
@@ -477,11 +483,11 @@ private fun PresetRow(ui: EditorUi, edit: EditState, p: Preset) {
                         .border(if (current) 6.dp else 2.dp, if (current) Palette.accent else Palette.handle, CircleShape),
                 )
                 Column(Modifier.weight(1f)) {
-                    Txt(p.name, Ty.labelStrong.copy(fontSize = Ty.body.fontSize), maxLines = 1)
+                    Txt(p.name, Ty.labelStrong, maxLines = 1)
                     Txt(
-                        if (current) (if (edit.hasManual) "Em uso · com mudanças não salvas" else "Em uso")
+                        if (current) (if (edit.hasManual) "Em uso, com mudanças não salvas" else "Em uso")
                         else if (p.factory) "De fábrica" else "Salvo por você",
-                        Ty.caption, color = Palette.muted,
+                        Ty.helper,
                     )
                 }
                 if (p.factory) Icon(Icons.lock, Palette.muted, size = 16.dp)
@@ -542,9 +548,9 @@ private fun BoxScope.UnsavedDialog(ui: EditorUi, edit: EditState) {
     val sets = edit.active.count { it.enabled }
     BackHandler { ui.panel = Panel.Presets }
     Dialog {
-        Txt("Trocar para ${p.name}?", Ty.title.copy(fontSize = Ty.heading.fontSize * 20 / 17))
+        Txt("Trocar para ${p.name}?", Ty.title)
         Txt("Você tem $n ${if (n == 1) "ajuste manual" else "ajustes manuais"} que não estão salvos em nenhum preset. Eles se perdem na troca.",
-            Ty.label.copy(fontWeight = Ty.body.fontWeight, lineHeight = Ty.body.lineHeight), color = Palette.inkSoft)
+            Ty.body)
         if (sets > 0) Notice(Icons.layers, "Os $sets sets ativos continuam aplicados por cima do novo preset.", Palette.accentSoft, Palette.accentDeep)
         Spacer(Modifier.height(4.dp))
         PrimaryButton("Salvar como preset e trocar", { ui.panel = Panel.SavePreset }, Modifier.fillMaxWidth(), height = 50.dp)
@@ -561,9 +567,9 @@ private fun BoxScope.DeleteDialog(ui: EditorUi) {
     val p = ui.target ?: return
     BackHandler { ui.panel = Panel.Presets }
     Dialog {
-        Txt("Apagar ${p.name}?", Ty.title.copy(fontSize = Ty.heading.fontSize * 20 / 17))
+        Txt("Apagar ${p.name}?", Ty.title)
         Txt("O arquivo do preset é apagado do celular. Não dá para desfazer.",
-            Ty.label.copy(fontWeight = Ty.body.fontWeight, lineHeight = Ty.body.lineHeight), color = Palette.inkSoft)
+            Ty.body)
         Spacer(Modifier.height(4.dp))
         PrimaryButton("Apagar", {
             val wasCurrent = ui.edit.preset.name == p.name
@@ -606,16 +612,14 @@ private fun SavePresetPage(ui: EditorUi, edit: EditState) {
         Field("Nome", name, { name = it.lowercase(PT) }, error = error,
             hint = "Letras minúsculas, números e hífen. Termine com uma versão (-v1, -v2).")
         Column {
-            Txt("O que entra no preset", Ty.labelStrong.copy(fontSize = Ty.value.fontSize))
+            SectionLabel("O que entra no preset")
             Line(Palette.ink, "Base", edit.preset.name)
-            for (a in active) Line(Palette.accentMid, a.set.name, "set · ${pct(a.amount)}")
+            for (a in active) Line(Palette.accentMid, a.set.name, pct(a.amount))
             Line(Palette.accent, "Ajustes manuais", "$manual ${if (manual == 1) "controle" else "controles"}")
-        }
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.canvas).padding(16.dp)) {
             Txt(
                 if (then != null) "Tudo vira valor fixo no novo preset. Depois, a edição troca para ${then.name}, com os sets ainda ligados."
                 else "Tudo vira valor fixo no novo preset. Depois de salvar, ele passa a ser o preset em uso e os sets são desligados, porque o efeito deles já está dentro do preset. Eles continuam salvos para outras fotos.",
-                Ty.label.copy(fontWeight = Ty.body.fontWeight, lineHeight = Ty.body.lineHeight), color = Palette.inkSoft,
+                Ty.helper, Modifier.padding(top = 8.dp),
             )
         }
     }

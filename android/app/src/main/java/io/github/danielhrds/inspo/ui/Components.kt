@@ -183,7 +183,7 @@ fun Chip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         leading?.invoke()
-        Txt(text, Ty.labelStrong.copy(fontSize = Ty.caption.fontSize * 13 / 12),
+        Txt(text, Ty.labelStrong,
             color = color, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
         trailing?.invoke()
     }
@@ -233,7 +233,7 @@ fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, description: String) {
 @Composable
 fun Tag(text: String, background: Color, color: Color, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(50)).background(background).padding(horizontal = 8.dp, vertical = 3.dp)) {
-        Txt(text, Ty.captionStrong.copy(letterSpacing = Ty.caption.letterSpacing),
+        Txt(text, Ty.tag,
             color = color, maxLines = 1)
     }
 }
@@ -350,11 +350,11 @@ fun ColumnScope.Handle() {
 }
 
 @Composable
-fun SheetHeader(title: String, onClose: () -> Unit, kicker: String? = null) {
+fun SheetHeader(title: String, onClose: () -> Unit, value: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-            kicker?.let { Txt(it, Ty.caption, color = Palette.muted) }
-            Txt(title, Ty.title)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Txt(title, Ty.title, maxLines = 1)
+            value?.let { Txt(it, Ty.title, color = Palette.accent, maxLines = 1) }
         }
         RoundIcon(Icons.close, "Fechar", onClose, background = Palette.canvas)
     }
@@ -362,7 +362,7 @@ fun SheetHeader(title: String, onClose: () -> Unit, kicker: String? = null) {
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) =
-    Txt(text.uppercase(), Ty.captionStrong, modifier, color = Palette.muted)
+    Txt(text, Ty.section, modifier)
 
 @Composable
 fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))

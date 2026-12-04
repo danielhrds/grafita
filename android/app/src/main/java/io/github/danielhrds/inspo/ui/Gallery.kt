@@ -146,10 +146,7 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
         ) {
             item(span = { GridItemSpan(3) }) {
                 Column(Modifier.padding(top = 20.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column {
-                        Txt(day.format(Date()), Ty.caption, color = Palette.muted)
-                        Txt("inspo", Ty.display)
-                    }
+                    Txt("inspo", Ty.display)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("DNGs", "Exportadas").forEachIndexed { i, l ->
                             Chip(l, { tab = i },
@@ -166,7 +163,7 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
                 ) {
                     Txt("Ver seus DNGs aqui", Ty.heading)
                     Txt("O inspo lista as fotos RAW do Expert RAW e do modo Pro. Para isso, precisa de acesso às fotos do celular.",
-                        Ty.body, color = Palette.inkSoft)
+                        Ty.body)
                     PrimaryButton("Permitir acesso às fotos", {
                         ask.launch(
                             if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -177,8 +174,8 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
                 }
             }
             if (shown.isEmpty() && (tab == 1 || access)) item(span = { GridItemSpan(3) }) {
-                Txt(if (tab == 0) "Nenhum DNG encontrado." else "Nada exportado ainda.", Ty.body,
-                    Modifier.padding(top = 24.dp), color = Palette.muted)
+                Txt(if (tab == 0) "Nenhum DNG encontrado." else "Nada exportado ainda.", Ty.helper,
+                    Modifier.padding(top = 24.dp))
             }
             for ((label, photos) in groups) {
                 item(span = { GridItemSpan(3) }) {
@@ -210,7 +207,7 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(Icons.plus, Color.White)
-            Txt("Abrir DNG", Ty.labelStrong.copy(fontSize = Ty.body.fontSize), color = Color.White)
+            Txt("Abrir DNG", Ty.labelStrong, color = Color.White)
         }
     }
 }
