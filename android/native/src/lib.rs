@@ -314,7 +314,29 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
     })
 }
 
-/// Renders the full-resolution image into RGBA pixels. Returns microseconds, or -1.
+/// Upright size of an export whose long side is at most `long_side` (0: full size), packed as
+/// width << 32 | height.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_exportSize(
+    _: Env,
+    _: Obj,
+    h: i64,
+    long_side: i32,
+) -> i64 {
+    guard(0, || {
+        let s = session(h)?;
+        let (w, ht) = (s.lin.width, s.lin.height);
+        let (w, ht) = match long_side {
+            n if n > 0 => pipeline::downscaled_size(w, ht, n as usize),
+            _ => (w, ht),
+        };
+        let (w, ht) = if (5..=8).contains(&s.md.orientation) { (ht, w) } else { (w, ht) };
+        Ok(((w as i64) << 32) | ht as i64)
+    })
+}
+
+/// Renders the image, at full resolution or reduced so its long side is at most `long_side`
+/// (when above 0), into RGBA pixels. Returns microseconds, or -1.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     env: Env,
@@ -323,13 +345,20 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     params_buf: Obj,
     params_len: i32,
     out_buf: Obj,
+    long_side: i32,
 ) -> i64 {
     guard(-1, || {
         let t = Instant::now();
         let s = session(h)?;
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
-        let ws = scene_frame(&s.md, s.auto_ev, &s.lin, &p);
+        let long = long_side as usize;
+        let ws = if long_side > 0 && long < s.lin.width.max(s.lin.height) {
+            let small = pipeline::downscale(&s.lin, long);
+            scene_frame(&s.md, s.auto_ev, &small, &p)
+        } else {
+            scene_frame(&s.md, s.auto_ev, &s.lin, &p)
+        };
         let img = pipeline::render_seeded(&ws, &p, &s.lut, s.seed);
         drop(ws);
         to_rgba(&img, out)?;

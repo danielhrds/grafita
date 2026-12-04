@@ -1,5 +1,6 @@
 package io.github.danielhrds.inspo
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.math.sqrt
 
 /** One open photo at a time; every native call runs on a single thread. */
 class Engine(private val context: Context) {
@@ -115,15 +117,46 @@ class Engine(private val context: Context) {
         bmp to us / 1000.0
     }
 
-    /** Renders at full resolution and saves a JPEG in Pictures/inspo; returns its name and seconds. */
-    suspend fun export(params: Map<String, Float>, name: String): Pair<String, Double> =
+    class Exported(val file: String, val seconds: Double, val width: Int, val height: Int,
+                   val reduced: Boolean)
+
+    private fun exportSize(longSide: Int): Pair<Int, Int> {
+        val s = Native.exportSize(handle, longSide)
+        return (s ushr 32).toInt() to (s and 0xffffffffL).toInt()
+    }
+
+    /**
+     * The long side to export at: 0 (full size) when the render fits in the memory free now,
+     * otherwise the largest that does. A render needs about [RENDER_BYTES_PER_PIXEL] of native
+     * memory per output pixel, and the RGBA pixels come from the Java heap.
+     */
+    private fun exportLongSide(): Int {
+        val (w, h) = exportSize(0)
+        val px = w.toLong() * h
+        val mem = ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mem)
+        val rt = Runtime.getRuntime()
+        val heap = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        val fit = minOf(
+            MEMORY_SHARE * mem.availMem / RENDER_BYTES_PER_PIXEL,
+            MEMORY_SHARE * heap / 4,
+        )
+        if (px <= fit) return 0
+        return (maxOf(w, h) * sqrt(fit / px)).toInt()
+    }
+
+    /**
+     * Renders at full resolution, or reduced when the full render does not fit in memory, and
+     * saves a JPEG in Pictures/inspo.
+     */
+    suspend fun export(params: Map<String, Float>, name: String): Exported =
         withContext(thread) {
-            val w = Native.size(handle, 2)
-            val h = Native.size(handle, 3)
+            val long = exportLongSide()
+            val (w, h) = exportSize(long)
             val out = direct(w * h * 4)
             val (pb, pn) = utf8(overrides(params))
             val t = System.nanoTime()
-            if (Native.export(handle, pb, pn, out) < 0) throw error()
+            if (Native.export(handle, pb, pn, out, long) < 0) throw error()
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             out.rewind()
             bmp.copyPixelsFromBuffer(out)
@@ -144,7 +177,7 @@ class Engine(private val context: Context) {
             }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
-            "$name.jpg" to (System.nanoTime() - t) / 1e9
+            Exported("$name.jpg", (System.nanoTime() - t) / 1e9, w, h, long > 0)
         }
 
     /**
@@ -172,5 +205,13 @@ class Engine(private val context: Context) {
     fun close() {
         if (handle != 0L) Native.close(handle)
         handle = 0L
+    }
+
+    companion object {
+        /** Peak native memory of an export per output pixel: about 89 bytes measured for a full
+         *  24 MP render, 108 for a 200 MP photo reduced to 24 MP (the reduction included). */
+        const val RENDER_BYTES_PER_PIXEL = 110.0
+        /** Share of the free memory an export may take. */
+        const val MEMORY_SHARE = 0.75
     }
 }

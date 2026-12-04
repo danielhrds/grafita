@@ -211,8 +211,14 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
                     status = "Exportando..."
                     scope.launch {
                         try {
-                            val (file, s) = engine.export(values.toMap(), "$name-inspo")
-                            status = "Salvo em Pictures/inspo/$file (%.1f s)".format(s)
+                            val e = engine.export(values.toMap(), "$name-inspo")
+                            val size = if (e.reduced) {
+                                ", reduzida a %d × %d (%.0f MP): a resolução cheia não cabe na memória"
+                                    .format(e.width, e.height, e.width * e.height / 1e6)
+                            } else ""
+                            status = "Salvo em Pictures/inspo/${e.file} (%.1f s)%s".format(e.seconds, size)
+                        } catch (e: OutOfMemoryError) {
+                            status = "Erro: memória insuficiente para exportar"
                         } catch (e: Exception) {
                             status = "Erro: ${e.message}"
                         } finally {

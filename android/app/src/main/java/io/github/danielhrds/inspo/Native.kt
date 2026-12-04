@@ -27,7 +27,12 @@ object Native {
     ): Long
 
     /** Microseconds taken, or -1. */
-    external fun export(handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer): Long
+    external fun export(
+        handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer, longSide: Int,
+    ): Long
+
+    /** Upright export size for a long side of at most `longSide` (0: full), as width shl 32 or height. */
+    external fun exportSize(handle: Long, longSide: Int): Long
 
     /** 0: photo summary; 1: last error; 2: timings of the last preview render. Returns bytes written. */
     external fun text(handle: Long, what: Int, out: ByteBuffer): Int
