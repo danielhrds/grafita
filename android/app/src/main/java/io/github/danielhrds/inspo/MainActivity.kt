@@ -67,6 +67,9 @@ val BENCHMARK_MOVES = mapOf(
 /** Long side of the preview, in pixels. */
 const val PREVIEW_LONG_SIDE = 1920
 
+/** Long side of the preview shown while a slider moves (a quarter of the pixels). */
+const val DRAG_LONG_SIDE = 960
+
 class Control(val key: String, val label: String, val min: Float, val max: Float)
 
 val CONTROLS = listOf(
@@ -138,6 +141,7 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
     var name by remember { mutableStateOf("photo") }
     val look = remember { mutableStateMapOf<String, Float>() }
     val values = remember { mutableStateMapOf<String, Float>() }
+    var dragging by remember { mutableStateOf(false) }
 
     fun open(uri: Uri) {
         busy = true
@@ -145,7 +149,7 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
         scope.launch {
             try {
                 val t = System.nanoTime()
-                val o = engine.open(uri, PREVIEW_LONG_SIDE)
+                val o = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE)
                 name = displayName(context, uri)
                 info = o.info
                 look.clear()
@@ -155,10 +159,13 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
                 status = "Aberto em %.2f s".format((System.nanoTime() - t) / 1e9)
                 if (benchmark) {
                     val keys = BENCHMARK_MOVES.keys.toList()
-                    val r = engine.benchmark(BENCHMARK_MOVES, engine.lookValues(keys))
-                    Log.i("inspo", "benchmark " + r.entries.joinToString("  ") { (k, ms) ->
-                        "%s %.1f ms".format(k, ms)
-                    })
+                    val values = engine.lookValues(keys)
+                    for (view in 0..1) {
+                        val r = engine.benchmark(BENCHMARK_MOVES, values, view)
+                        Log.i("inspo", "benchmark view $view " + r.entries.joinToString("  ") {
+                            (k, ms) -> "%s %.1f ms".format(k, ms)
+                        })
+                    }
                 }
                 opened++
             } catch (e: Exception) {
@@ -179,11 +186,12 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
     // Re-render whenever a slider moves; only the latest values are rendered.
     LaunchedEffect(opened) {
         if (opened == 0) return@LaunchedEffect
-        snapshotFlow { values.toMap() }.conflate().collect { p ->
+        // while a slider moves, the smaller preview; once it is let go, the full one
+        snapshotFlow { values.toMap() to dragging }.conflate().collect { (p, drag) ->
             try {
-                val (bmp, ms) = engine.render(p)
+                val (bmp, ms) = engine.render(p, drag)
                 bitmap = bmp
-                status = "Prévia %.0f ms".format(ms)
+                status = (if (drag) "Prévia rápida %.0f ms" else "Prévia %.0f ms").format(ms)
             } catch (e: Exception) {
                 status = "Erro: ${e.message}"
             }
@@ -234,7 +242,11 @@ fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
                     )
                     Slider(
                         value = v.coerceIn(c.min, c.max),
-                        onValueChange = { values[c.key] = it },
+                        onValueChange = {
+                            dragging = true
+                            values[c.key] = it
+                        },
+                        onValueChangeFinished = { dragging = false },
                         valueRange = c.min..c.max,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),

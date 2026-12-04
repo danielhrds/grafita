@@ -16,9 +16,10 @@ import kotlinx.coroutines.withContext
 class Engine(private val context: Context) {
     private val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private var handle = 0L
-    private var pixels: ByteBuffer? = null
-    private val bitmaps = arrayOfNulls<Bitmap>(2)
-    private var next = 0
+    /** Per view (0 at rest, 1 while dragging): RGBA buffer and two bitmaps used in turn. */
+    private val pixels = arrayOfNulls<ByteBuffer>(2)
+    private val bitmaps = Array(2) { arrayOfNulls<Bitmap>(2) }
+    private val next = IntArray(2)
 
     /** Where the film table and the look are read from (adb push target). */
     val filesDir: File = context.getExternalFilesDir(null) ?: context.filesDir
@@ -53,7 +54,7 @@ class Engine(private val context: Context) {
 
     private fun error(): Exception = Exception(text(1))
 
-    suspend fun open(uri: Uri, longSide: Int): Opened = withContext(thread) {
+    suspend fun open(uri: Uri, longSide: Int, dragSide: Int): Opened = withContext(thread) {
         if (!lutFile.exists()) throw Exception("film table missing: ${lutFile.path}")
         val look = if (lookFile.exists()) lookFile.readText() else ""
         val dng = context.contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
@@ -62,14 +63,18 @@ class Engine(private val context: Context) {
         val lut = readFile(lutFile)
         val (lookBuf, lookLen) = utf8(look)
         close()
-        val h = Native.open(dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide)
+        val h = Native.open(
+            dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide, dragSide,
+        )
         if (h == 0L) throw error()
         handle = h
-        val w = Native.size(h, 0)
-        val ht = Native.size(h, 1)
-        pixels = direct(w * ht * 4)
-        for (i in bitmaps.indices) bitmaps[i] = Bitmap.createBitmap(w, ht, Bitmap.Config.ARGB_8888)
-        Opened(w, ht, text(0))
+        for (view in 0..1) {
+            val w = Native.size(h, if (view == 0) 0 else 4)
+            val ht = Native.size(h, if (view == 0) 1 else 5)
+            pixels[view] = direct(w * ht * 4)
+            for (i in 0..1) bitmaps[view][i] = Bitmap.createBitmap(w, ht, Bitmap.Config.ARGB_8888)
+        }
+        Opened(Native.size(h, 0), Native.size(h, 1), text(0))
     }
 
     /** The look's value of each key (NaN when unknown). */
@@ -80,14 +85,17 @@ class Engine(private val context: Context) {
     private fun overrides(params: Map<String, Float>) =
         params.entries.joinToString("\n") { (k, v) -> "$k = $v" }
 
-    /** Renders the preview; returns the bitmap and the time in milliseconds. */
-    suspend fun render(params: Map<String, Float>): Pair<Bitmap, Double> = withContext(thread) {
-        val out = pixels ?: throw Exception("no photo open")
+    /** Renders the preview (the smaller one while dragging); returns the bitmap and the time
+     *  in milliseconds. */
+    suspend fun render(params: Map<String, Float>, dragging: Boolean = false): Pair<Bitmap, Double> =
+        withContext(thread) {
+        val view = if (dragging) 1 else 0
+        val out = pixels[view] ?: throw Exception("no photo open")
         val (pb, pn) = utf8(overrides(params))
-        val us = Native.render(handle, pb, pn, out)
+        val us = Native.render(handle, pb, pn, out, view)
         if (us < 0) throw error()
-        val bmp = bitmaps[next]!!
-        next = 1 - next
+        val bmp = bitmaps[view][next[view]]!!
+        next[view] = 1 - next[view]
         val t = System.nanoTime()
         out.rewind()
         bmp.copyPixelsFromBuffer(out)
@@ -127,15 +135,17 @@ class Engine(private val context: Context) {
      * Moves each key back and forth from the look's value, as a slider would, and returns the
      * median time of a preview render (milliseconds) per key. Nothing is drawn meanwhile.
      */
-    suspend fun benchmark(moves: Map<String, Float>, look: Map<String, Float>): Map<String, Double> =
+    suspend fun benchmark(
+        moves: Map<String, Float>, look: Map<String, Float>, view: Int,
+    ): Map<String, Double> =
         withContext(thread) {
-            val out = pixels ?: throw Exception("no photo open")
+            val out = pixels[view] ?: throw Exception("no photo open")
             moves.mapValues { (key, delta) ->
                 val base = look[key] ?: 0f
                 val times = (0 until 7).map { i ->
                     val v = if (i % 2 == 0) base + delta else base
                     val (pb, pn) = utf8(overrides(look + (key to v)))
-                    val us = Native.render(handle, pb, pn, out)
+                    val us = Native.render(handle, pb, pn, out, view)
                     if (us < 0) throw error()
                     us / 1000.0
                 }.drop(1).sorted()

@@ -12,16 +12,19 @@ object Native {
         dng: ByteBuffer, dngLen: Int,
         lut: ByteBuffer, lutLen: Int,
         look: ByteBuffer, lookLen: Int,
-        longSide: Int,
+        longSide: Int, dragSide: Int,
     ): Long
 
     external fun close(handle: Long)
 
-    /** 0, 1: preview width and height; 2, 3: full image width and height. */
+    /** 0, 1: preview size; 2, 3: full image size; 4, 5: size of the preview while dragging. */
     external fun size(handle: Long, which: Int): Int
 
-    /** Microseconds taken, or -1. */
-    external fun render(handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer): Long
+    /** view 0: the preview at rest; 1: the smaller one shown while a slider moves.
+     *  Microseconds taken, or -1. */
+    external fun render(
+        handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer, view: Int,
+    ): Long
 
     /** Microseconds taken, or -1. */
     external fun export(handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer): Long

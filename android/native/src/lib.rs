@@ -76,16 +76,23 @@ fn scene_key(p: &Params) -> [f32; 5] {
     ]
 }
 
+/// One preview size: the reduced camera RGB, its preview and the white balance it was coloured
+/// with. Each size keeps its own step caches, so switching between them costs nothing.
+struct View {
+    lin: Image,
+    preview: Preview,
+    scene_key: [f32; 5],
+}
+
 struct Session {
     md: Metadata,
-    /// normalized camera RGB, full resolution and reduced for the preview
+    /// normalized camera RGB at full resolution
     lin: Image,
-    lin_small: Image,
     auto_ev: f64,
     look: Params,
     lut: Lut3D,
-    preview: Preview,
-    scene_key: [f32; 5],
+    /// 0: the preview shown at rest; 1: a smaller one shown while a slider moves
+    views: Vec<View>,
     /// upright size of the full image
     full: (usize, usize),
     /// grain seed, from the file's bytes
@@ -160,6 +167,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
     look_buf: Obj,
     look_len: i32,
     long_side: i32,
+    drag_side: i32,
 ) -> i64 {
     guard(0, || {
         let (dng_bytes, lut_bytes, look_bytes) = unsafe {
@@ -180,13 +188,24 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let t = Instant::now();
         let (lin, hot) = scene::camera_linear(&raw, &look);
         let auto_ev = scene::auto_ev(&lin, &raw.md, &look);
-        let lin_small = pipeline::downscale(&lin, long_side.max(64) as usize);
         let md = raw.md.clone();
         drop(raw);
-        let frame = scene_frame(&md, auto_ev, &lin_small, &without_exposure(&look));
-        let mut preview =
-            Preview::from_frame(frame, lin.width.max(lin.height), lut.clone()).with_seed(seed);
-        preview.set_exposure(look.exposure_ev.exp2());
+        let views = [long_side, drag_side]
+            .iter()
+            .map(|&side| {
+                let small = pipeline::downscale(&lin, side.max(64) as usize);
+                let frame = scene_frame(&md, auto_ev, &small, &without_exposure(&look));
+                let mut preview =
+                    Preview::from_frame(frame, lin.width.max(lin.height), lut.clone())
+                        .with_seed(seed);
+                preview.set_exposure(look.exposure_ev.exp2());
+                View {
+                    lin: small,
+                    preview,
+                    scene_key: scene_key(&look),
+                }
+            })
+            .collect();
         let full = if (5..=8).contains(&md.orientation) {
             (lin.height, lin.width)
         } else {
@@ -202,14 +221,12 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             t.elapsed().as_secs_f64()
         );
         let s = Session {
-            scene_key: scene_key(&look),
             md,
             lin,
-            lin_small,
             auto_ev,
             look,
             lut,
-            preview,
+            views,
             full,
             seed,
             info,
@@ -226,7 +243,8 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_close(_: En
     }
 }
 
-/// Width (`which` 0) or height (1) of the preview, or of the full image (2, 3), upright.
+/// Width (`which` 0) or height (1) of the preview, of the full image (2, 3), or of the preview
+/// shown while a slider moves (4, 5), upright.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_size(
     _: Env,
@@ -236,18 +254,20 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_size(
 ) -> i32 {
     guard(0, || {
         let s = session(h)?;
-        let f = s.preview.frame();
+        let (rest, drag) = (s.views[0].preview.frame(), s.views[1].preview.frame());
         Ok(match which {
-            0 => f.width,
-            1 => f.height,
+            0 => rest.width,
+            1 => rest.height,
             2 => s.full.0,
-            _ => s.full.1,
+            3 => s.full.1,
+            4 => drag.width,
+            _ => drag.height,
         } as i32)
     })
 }
 
-/// Renders the preview with the look plus `key = value` overrides into RGBA pixels. Returns
-/// the time taken in microseconds, or -1.
+/// Renders preview `view` (0 at rest, 1 while dragging) with the look plus `key = value`
+/// overrides into RGBA pixels. Returns the time taken in microseconds, or -1.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
     env: Env,
@@ -256,6 +276,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
     params_buf: Obj,
     params_len: i32,
     out_buf: Obj,
+    view: i32,
 ) -> i64 {
     guard(-1, || {
         let t = Instant::now();
@@ -263,20 +284,25 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
         let t_params = t.elapsed();
-        if scene_key(&p) != s.scene_key {
-            let frame = scene_frame(&s.md, s.auto_ev, &s.lin_small, &without_exposure(&p));
-            s.preview.set_frame(frame);
-            s.scene_key = scene_key(&p);
+        let (md, auto_ev) = (&s.md, s.auto_ev);
+        let v = s
+            .views
+            .get_mut(view.clamp(0, 1) as usize)
+            .ok_or("no such view")?;
+        if scene_key(&p) != v.scene_key {
+            let frame = scene_frame(md, auto_ev, &v.lin, &without_exposure(&p));
+            v.preview.set_frame(frame);
+            v.scene_key = scene_key(&p);
         }
         let t_frame = t.elapsed();
-        s.preview.set_exposure(p.exposure_ev.exp2());
-        let (img, first) = s.preview.render(&p);
+        v.preview.set_exposure(p.exposure_ev.exp2());
+        let (img, first) = v.preview.render(&p);
         let t_render = t.elapsed();
         to_rgba(img, out)?;
         let t_rgba = t.elapsed();
         let ms = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f64() * 1e3;
         s.timings = format!(
-            "threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
+            "view {view}  threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
             inspo_core::parallel::threads(),
             t_params.as_secs_f64() * 1e3,
             ms(t_params, t_frame),
