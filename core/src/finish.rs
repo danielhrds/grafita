@@ -8,7 +8,7 @@ use crate::color::{Curve, eotf, linear_to_oklab, oetf, oklab_to_linear, smoothst
 use crate::image::Image;
 use crate::parallel::update_px;
 use crate::params::Params;
-use crate::resample::gaussian_blur;
+use crate::resample::{box_radius, gaussian_blur, gaussian_blur_exact};
 
 const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
@@ -48,6 +48,23 @@ pub fn active(p: &Params) -> bool {
 pub fn soften_blur(img: &Image, p: &Params) -> Option<Vec<f32>> {
     let sigma = p.finish_soften_radius as f64 * img.width.max(img.height) as f64 / REFERENCE_SIDE;
     (p.finish_soften > 0.0 && sigma >= 0.3).then(|| gaussian_blur(&img.data, img.width, 3, sigma))
+}
+
+/// [`soften_blur`] of an image reduced from one whose long side is `full_long`: the blur the
+/// full image gets, three box passes of a whole radius, scaled down to this size. The rounding
+/// of the radius would otherwise differ between sizes (it reaches 0 on a small preview).
+pub fn soften_blur_reduced(img: &Image, p: &Params, full_long: usize) -> Option<Vec<f32>> {
+    let long = img.width.max(img.height);
+    if long >= full_long {
+        return soften_blur(img, p);
+    }
+    let full_sigma = p.finish_soften_radius as f64 * full_long as f64 / REFERENCE_SIDE;
+    if p.finish_soften <= 0.0 || full_sigma < 0.3 {
+        return None;
+    }
+    let r = box_radius(full_sigma) as f64;
+    let sigma = (r * (r + 1.0)).sqrt() * long as f64 / full_long as f64;
+    Some(gaussian_blur_exact(&img.data, img.width, 3, sigma))
 }
 
 pub fn apply(img: &Image, p: &Params) -> Image {

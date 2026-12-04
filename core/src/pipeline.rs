@@ -332,7 +332,11 @@ impl Preview {
                     if let Some(Some(b)) = self.soften.take() {
                         crate::buf::give(b);
                     }
-                    self.soften = Some(finish::soften_blur(self.lights.as_ref().unwrap(), p));
+                    self.soften = Some(finish::soften_blur_reduced(
+                        self.lights.as_ref().unwrap(),
+                        p,
+                        self.full_long,
+                    ));
                 }
                 6 => {
                     let input = self.lights.as_ref().unwrap();

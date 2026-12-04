@@ -146,6 +146,59 @@ pub fn gaussian_blur(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
     b
 }
 
+
+/// Weights of a Gaussian of `sigma` pixels for a reduced image, where the blur it stands for is
+/// often below a pixel: up to 1 pixel a three-tap kernel of the same variance, above that the
+/// sampled Gaussian out to 3 sigma.
+fn gaussian_weights(sigma: f64) -> Vec<f32> {
+    if sigma <= 1.0 {
+        let a = sigma * sigma / 2.0;
+        return [a, 1.0 - 2.0 * a, a].map(|v| v as f32).to_vec();
+    }
+    let r = (3.0 * sigma).ceil() as isize;
+    let w: Vec<f64> = (-r..=r).map(|k| (-(k * k) as f64 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f64 = w.iter().sum();
+    w.iter().map(|v| (v / sum) as f32).collect()
+}
+
+/// Gaussian blur of `sigma` pixels (any size, not rounded to box passes), edges extended.
+pub fn gaussian_blur_exact(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
+    let k = gaussian_weights(sigma);
+    let r = k.len() / 2;
+    let row = w * ch;
+    let h = src.len() / row;
+    let mut tmp = buf::take(src.len());
+    for_parts(&mut tmp, row, |start, part| {
+        for (j, o) in part.chunks_mut(row).enumerate() {
+            let y = (start / row + j) as isize;
+            o.fill(0.0);
+            for (t, &wt) in k.iter().enumerate() {
+                let sy = (y + t as isize - r as isize).clamp(0, h as isize - 1) as usize;
+                for (o, s) in o.iter_mut().zip(&src[sy * row..(sy + 1) * row]) {
+                    *o += wt * s;
+                }
+            }
+        }
+    });
+    let mut out = buf::take(src.len());
+    for_parts(&mut out, row, |start, part| {
+        for (j, o) in part.chunks_mut(row).enumerate() {
+            let s = &tmp[start + j * row..start + (j + 1) * row];
+            for x in 0..w {
+                let mut acc = [0.0f32; 4];
+                for (t, &wt) in k.iter().enumerate() {
+                    let sx = (x + t).saturating_sub(r).min(w - 1);
+                    for c in 0..ch {
+                        acc[c] += wt * s[sx * ch + c];
+                    }
+                }
+                o[x * ch..x * ch + ch].copy_from_slice(&acc[..ch]);
+            }
+        }
+    });
+    buf::give(tmp);
+    out
+}
 /// 2D box mean of one plane: y first, then x, as the reference's `_box`.
 pub fn box_2d(src: &[f32], w: usize, r: usize) -> Vec<f32> {
     if r < 1 {
