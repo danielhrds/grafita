@@ -36,3 +36,16 @@ its values and tapping a slider's name goes back to them.
 
 DNGs can be opened with the button (system file picker) or from another app with Open with or
 Share.
+
+## Timing on the phone
+
+Opening a photo with the `benchmark` extra moves a few parameters back and forth after it
+opens, as sliders would, and logs the median preview time of each (tag `inspo`):
+
+```
+adb shell am start -a android.intent.action.VIEW -t image/x-adobe-dng   -d file:///sdcard/Android/data/io.github.danielhrds.inspo/files/photo.dng   --ez benchmark true -n io.github.danielhrds.inspo/.MainActivity
+adb logcat -s inspo
+```
+
+Each preview render also logs the time of its parts at debug level. Measure on a cool phone,
+not right after `adb install` (the system compiles the app in the background then).

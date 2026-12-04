@@ -88,9 +88,13 @@ class Engine(private val context: Context) {
         if (us < 0) throw error()
         val bmp = bitmaps[next]!!
         next = 1 - next
+        val t = System.nanoTime()
         out.rewind()
         bmp.copyPixelsFromBuffer(out)
         out.rewind()
+        android.util.Log.d(
+            "inspo", "%s  bitmap %.1f ms".format(text(2), (System.nanoTime() - t) / 1e6),
+        )
         bmp to us / 1000.0
     }
 
@@ -117,6 +121,26 @@ class Engine(private val context: Context) {
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             bmp.recycle()
             "$name.jpg" to (System.nanoTime() - t) / 1e9
+        }
+
+    /**
+     * Moves each key back and forth from the look's value, as a slider would, and returns the
+     * median time of a preview render (milliseconds) per key. Nothing is drawn meanwhile.
+     */
+    suspend fun benchmark(moves: Map<String, Float>, look: Map<String, Float>): Map<String, Double> =
+        withContext(thread) {
+            val out = pixels ?: throw Exception("no photo open")
+            moves.mapValues { (key, delta) ->
+                val base = look[key] ?: 0f
+                val times = (0 until 7).map { i ->
+                    val v = if (i % 2 == 0) base + delta else base
+                    val (pb, pn) = utf8(overrides(look + (key to v)))
+                    val us = Native.render(handle, pb, pn, out)
+                    if (us < 0) throw error()
+                    us / 1000.0
+                }.drop(1).sorted()
+                times[times.size / 2]
+            }
         }
 
     fun close() {

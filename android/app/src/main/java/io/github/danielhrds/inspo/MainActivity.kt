@@ -51,6 +51,19 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
+/** Intent extra (boolean): after opening, time preview renders as sliders would move. */
+const val EXTRA_BENCHMARK = "benchmark"
+
+/** Parameters the benchmark moves, and by how much. */
+val BENCHMARK_MOVES = mapOf(
+    "halation_amount" to 0.05f,
+    "exposure_ev" to 0.5f,
+    "highlight_detail" to -1f,
+    "light_chroma" to 0.2f,
+    "finish_saturation" to 0.1f,
+    "grain_amount" to 0.015f,
+)
+
 /** Long side of the preview, in pixels. */
 const val PREVIEW_LONG_SIDE = 1920
 
@@ -71,19 +84,24 @@ val CONTROLS = listOf(
 class MainActivity : ComponentActivity() {
     private lateinit var engine: Engine
     private val incoming = mutableStateOf<Uri?>(null)
+    private val benchmark = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         engine = Engine(applicationContext)
         incoming.value = sharedUri(intent)
+        benchmark.value = intent.getBooleanExtra(EXTRA_BENCHMARK, false)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) { Editor(engine, incoming.value) }
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Editor(engine, incoming.value, benchmark.value)
+            }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        benchmark.value = intent.getBooleanExtra(EXTRA_BENCHMARK, false)
         sharedUri(intent)?.let { incoming.value = it }
     }
 
@@ -107,7 +125,7 @@ private fun displayName(activity: android.content.Context, uri: Uri): String = (
     )?.substringBeforeLast('.') ?: "photo"
 
 @Composable
-fun Editor(engine: Engine, incoming: Uri?) {
+fun Editor(engine: Engine, incoming: Uri?, benchmark: Boolean = false) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -135,6 +153,13 @@ fun Editor(engine: Engine, incoming: Uri?) {
                 values.clear()
                 values.putAll(look)
                 status = "Aberto em %.2f s".format((System.nanoTime() - t) / 1e9)
+                if (benchmark) {
+                    val keys = BENCHMARK_MOVES.keys.toList()
+                    val r = engine.benchmark(BENCHMARK_MOVES, engine.lookValues(keys))
+                    Log.i("inspo", "benchmark " + r.entries.joinToString("  ") { (k, ms) ->
+                        "%s %.1f ms".format(k, ms)
+                    })
+                }
                 opened++
             } catch (e: Exception) {
                 status = "Erro: ${e.message}"

@@ -26,7 +26,7 @@ object Native {
     /** Microseconds taken, or -1. */
     external fun export(handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer): Long
 
-    /** 0: photo summary; 1: last error. Returns the number of bytes written. */
+    /** 0: photo summary; 1: last error; 2: timings of the last preview render. Returns bytes written. */
     external fun text(handle: Long, what: Int, out: ByteBuffer): Int
 
     external fun get(handle: Long, key: ByteBuffer, keyLen: Int): Float

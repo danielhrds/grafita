@@ -91,6 +91,8 @@ struct Session {
     /// grain seed, from the file's bytes
     seed: u64,
     info: String,
+    /// time of each part of the last preview render
+    timings: String,
 }
 
 fn params(s: &Session, overrides: &str) -> Result<Params, String> {
@@ -211,6 +213,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             full,
             seed,
             info,
+            timings: String::new(),
         };
         Ok(Box::into_raw(Box::new(s)) as i64)
     })
@@ -259,15 +262,29 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         let s = session(h)?;
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
+        let t_params = t.elapsed();
         if scene_key(&p) != s.scene_key {
             let frame = scene_frame(&s.md, s.auto_ev, &s.lin_small, &without_exposure(&p));
             s.preview.set_frame(frame);
             s.scene_key = scene_key(&p);
         }
+        let t_frame = t.elapsed();
         s.preview.set_exposure(p.exposure_ev.exp2());
-        let img = s.preview.render(&p).0;
+        let (img, first) = s.preview.render(&p);
+        let t_render = t.elapsed();
         to_rgba(img, out)?;
-        Ok(t.elapsed().as_micros() as i64)
+        let t_rgba = t.elapsed();
+        let ms = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f64() * 1e3;
+        s.timings = format!(
+            "threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
+            inspo_core::parallel::threads(),
+            t_params.as_secs_f64() * 1e3,
+            ms(t_params, t_frame),
+            pipeline::STEPS.get(first).copied().unwrap_or("-"),
+            ms(t_frame, t_render),
+            ms(t_render, t_rgba)
+        );
+        Ok(t_rgba.as_micros() as i64)
     })
 }
 
@@ -294,8 +311,8 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     })
 }
 
-/// Writes UTF-8 text into `out` and returns its length: the photo summary (`what` 0) or the
-/// last error message (1).
+/// Writes UTF-8 text into `out` and returns its length: the photo summary (`what` 0), the last
+/// error message (1) or the time of each part of the last preview render (2).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
     env: Env,
@@ -306,10 +323,10 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
 ) -> i32 {
     guard(0, || {
         let out = unsafe { direct(env, out_buf)? };
-        let t = if what == 0 {
-            session(h)?.info.clone()
-        } else {
-            LAST_ERROR.lock().unwrap().clone()
+        let t = match what {
+            0 => session(h)?.info.clone(),
+            2 => session(h)?.timings.clone(),
+            _ => LAST_ERROR.lock().unwrap().clone(),
         };
         let n = t.len().min(out.len());
         out[..n].copy_from_slice(&t.as_bytes()[..n]);
