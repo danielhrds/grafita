@@ -3,6 +3,8 @@
 //! written with the digits Python prints for them.
 #![allow(clippy::excessive_precision)]
 
+use std::sync::LazyLock;
+
 pub type M3 = [[f32; 3]; 3];
 
 pub const SCENE_GREY: f32 = 0.18;
@@ -57,6 +59,79 @@ pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// A function of [0, 1] sampled at 2^16 + 1 points and read back with linear interpolation.
+/// The sRGB curves are smooth enough there that the error stays under 1e-6 (a 4000th of an 8-bit level).
+pub struct Curve(Vec<f32>);
+
+const CURVE_STEPS: usize = 1 << 16;
+
+impl Curve {
+    pub fn new(f: impl Fn(f64) -> f64) -> Self {
+        Self(
+            (0..=CURVE_STEPS)
+                .map(|i| f(i as f64 / CURVE_STEPS as f64) as f32)
+                .collect(),
+        )
+    }
+
+    /// Value at `x`, clamped to [0, 1].
+    #[inline(always)]
+    pub fn at(&self, x: f32) -> f32 {
+        let p = x.clamp(0.0, 1.0) * CURVE_STEPS as f32;
+        let i = (p as usize).min(CURVE_STEPS - 1);
+        let t = p - i as f32;
+        // SAFETY: i + 1 <= CURVE_STEPS and the table has CURVE_STEPS + 1 entries.
+        let (a, b) = unsafe { (*self.0.get_unchecked(i), *self.0.get_unchecked(i + 1)) };
+        a + t * (b - a)
+    }
+}
+
+static EOTF: LazyLock<Curve> = LazyLock::new(|| {
+    Curve::new(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+static OETF: LazyLock<Curve> = LazyLock::new(|| {
+    Curve::new(|x| {
+        if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        }
+    })
+});
+
+/// sRGB decoding of a value clamped to [0, 1], from a table.
+#[inline(always)]
+pub fn eotf(v: f32) -> f32 {
+    EOTF.at(v)
+}
+
+/// sRGB encoding of a value clamped to [0, 1], from a table.
+#[inline(always)]
+pub fn oetf(x: f32) -> f32 {
+    OETF.at(x)
+}
+
+/// Cube root, negatives included: bit-level first guess and two Halley steps (within 2 ulp).
+#[inline(always)]
+pub fn cbrt(x: f32) -> f32 {
+    let a = x.abs();
+    if !(1e-30..f32::INFINITY).contains(&a) {
+        return x.cbrt();
+    }
+    let mut y = f32::from_bits(a.to_bits() / 3 + 709_921_077);
+    for _ in 0..2 {
+        let y3 = y * y * y;
+        y *= (y3 + 2.0 * a) / (2.0 * y3 + a);
+    }
+    y.copysign(x)
+}
+
 /// IEC 61966-2-1 decoding.
 #[inline(always)]
 pub fn srgb_eotf(v: f32) -> f32 {
@@ -84,7 +159,7 @@ pub fn linear_to_oklab(lin: [f32; 3]) -> [f32; 3] {
         &SRGB_TO_LMS,
         [lin[0].max(0.0), lin[1].max(0.0), lin[2].max(0.0)],
     );
-    mul(&OKLAB_M2, [l[0].cbrt(), l[1].cbrt(), l[2].cbrt()])
+    mul(&OKLAB_M2, [cbrt(l[0]), cbrt(l[1]), cbrt(l[2])])
 }
 
 #[inline(always)]
@@ -100,7 +175,7 @@ pub fn oklab_to_linear(lab: [f32; 3]) -> [f32; 3] {
 #[inline(always)]
 pub fn scene_oklab(ws: [f32; 3]) -> [f32; 3] {
     let l = mul(&ACESCG_TO_LMS_SRGB, ws);
-    mul(&OKLAB_M2, [l[0].cbrt(), l[1].cbrt(), l[2].cbrt()])
+    mul(&OKLAB_M2, [cbrt(l[0]), cbrt(l[1]), cbrt(l[2])])
 }
 
 #[inline(always)]
@@ -130,6 +205,30 @@ mod tests {
                 assert!((back[c] - v[c]).abs() < 2e-4, "{back:?} vs {v:?}");
             }
         }
+    }
+
+    #[test]
+    fn tables_and_cbrt_match_the_exact_functions() {
+        for i in 0..=100_000 {
+            let v = i as f32 / 100_000.0;
+            assert!((eotf(v) - srgb_eotf(v)).abs() < 1e-6, "{v}");
+            assert!(
+                (oetf(v) - srgb_oetf(v)).abs() < 1e-6,
+                "{v}: {}",
+                oetf(v) - srgb_oetf(v)
+            );
+        }
+        for e in -60..60 {
+            for m in [1.0f32, 1.3, 1.7, 1.9] {
+                let x = m * 2f32.powi(e) * if e % 2 == 0 { 1.0 } else { -1.0 };
+                let (got, want) = (cbrt(x), x.cbrt());
+                assert!(
+                    (got - want).abs() <= 2.5e-7 * want.abs(),
+                    "{x}: {got} vs {want}"
+                );
+            }
+        }
+        assert_eq!(cbrt(0.0), 0.0);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! always gets the same grain; it is statistically, not numerically, the reference's.
 
 use crate::image::Image;
-use crate::parallel::for_chunks;
+use crate::parallel::{for_chunks, map_px};
 use crate::params::Params;
 use crate::resample::{Filter, resize_with};
 
@@ -99,14 +99,15 @@ fn noise(seed: u64, w: usize, h: usize) -> Vec<f32> {
     out
 }
 
-/// Unit-variance noise of the given grain size (pixels), at (h, w).
-fn layer(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
+/// Noise of the given grain size (pixels) at (h, w), and the factor that brings it to unit
+/// standard deviation (measured on a sparse sample, as the reference does).
+fn layer(seed: u64, w: usize, h: usize, scale: f64) -> (Vec<f32>, f32) {
     if scale <= 1.0 {
-        return noise(seed, w, h);
+        return (noise(seed, w, h), 1.0);
     }
     let sh = ((h as f64 / scale).round_ties_even() as usize).max(2);
     let sw = ((w as f64 / scale).round_ties_even() as usize).max(2);
-    let mut big = resize_with(Filter::Bicubic, &noise(seed, sw, sh), sw, sh, w, h, None);
+    let big = resize_with(Filter::Bicubic, &noise(seed, sw, sh), sw, sh, w, h, None);
     let step = ((big.len() as f64 / 250_000.0).sqrt() as usize).max(1);
     let (mut n, mut s, mut s2) = (0usize, 0f64, 0f64);
     for y in (0..h).step_by(step) {
@@ -119,20 +120,15 @@ fn layer(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
     }
     let mean = s / n as f64;
     let std = (s2 / n as f64 - mean * mean).max(0.0).sqrt().max(1e-6);
-    let inv = (1.0 / std) as f32;
-    big.iter_mut().for_each(|v| *v *= inv);
-    big
+    (big, (1.0 / std) as f32)
 }
 
 pub fn field(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
     let mut s = seed;
-    let fine = layer(splitmix(&mut s), w, h, scale);
-    let coarse = layer(splitmix(&mut s), w, h, 2.0 * scale);
-    let (a, b) = ((1.0 - COARSE_SHARE).sqrt(), COARSE_SHARE.sqrt());
-    fine.iter()
-        .zip(coarse)
-        .map(|(f, c)| a * f + b * c)
-        .collect()
+    let (fine, kf) = layer(splitmix(&mut s), w, h, scale);
+    let (coarse, kc) = layer(splitmix(&mut s), w, h, 2.0 * scale);
+    let (a, b) = ((1.0 - COARSE_SHARE).sqrt() * kf, COARSE_SHARE.sqrt() * kc);
+    map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]])
 }
 
 /// Strength (0..1) for a display-encoded level: 1 at 0.5, `shadows` at 0, `highlights` at 1.

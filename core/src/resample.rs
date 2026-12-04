@@ -2,84 +2,108 @@
 //! box means with edges extended (float64 sums), a near-Gaussian as three box passes per axis,
 //! and Pillow's bilinear resize and block reduce for float images.
 
-use std::thread;
+use crate::parallel::{for_chunks, for_parts};
 
-use crate::parallel::{for_chunks, threads};
+/// Mean over 2r + 1 samples of one row (`C` channels interleaved), edges extended. The float64
+/// running sums of float32 samples are exact, so the order of additions does not matter.
+#[inline(always)]
+fn box_row<const C: usize>(src: &[f32], dst: &mut [f32], r: usize) {
+    let w = src.len() / C;
+    let norm = 1.0 / (2 * r + 1) as f64;
+    let last = w - 1;
+    for c in 0..C {
+        let mut sum = 0.0f64;
+        for k in 0..=2 * r {
+            sum += src[k.saturating_sub(r).min(last) * C + c] as f64;
+        }
+        for x in 0..w {
+            dst[x * C + c] = (sum * norm) as f32;
+            let add = (x + r + 1).min(last);
+            let sub = x.saturating_sub(r);
+            sum += src[add * C + c] as f64 - src[sub * C + c] as f64;
+        }
+    }
+}
 
-struct Ptr(*mut f32);
-unsafe impl Send for Ptr {}
-unsafe impl Sync for Ptr {}
+fn box_x_with<const C: usize>(src: &[f32], dst: &mut [f32], w: usize, r: usize, passes: usize) {
+    let row = w * C;
+    for_parts(dst, row, |start, part| {
+        let (mut a, mut b) = (vec![0.0f32; row], vec![0.0f32; row]);
+        for (j, d) in part.chunks_mut(row).enumerate() {
+            let s = &src[start + j * row..start + (j + 1) * row];
+            match passes {
+                1 => box_row::<C>(s, d, r),
+                _ => {
+                    box_row::<C>(s, &mut a, r);
+                    for _ in 1..passes - 1 {
+                        box_row::<C>(&a, &mut b, r);
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    box_row::<C>(&a, d, r);
+                }
+            }
+        }
+    });
+}
+
+/// `passes` box means along x, each over 2r + 1 samples with edges extended, done row by row.
+fn box_x_into(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize, passes: usize) {
+    if r == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    match ch {
+        1 => box_x_with::<1>(src, dst, w, r, passes),
+        2 => box_x_with::<2>(src, dst, w, r, passes),
+        3 => box_x_with::<3>(src, dst, w, r, passes),
+        4 => box_x_with::<4>(src, dst, w, r, passes),
+        _ => unimplemented!("{ch} channels"),
+    }
+}
 
 /// Mean over 2r + 1 samples along x, edges extended.
 pub fn box_x(src: &[f32], w: usize, ch: usize, r: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; src.len()];
-    if r == 0 {
-        out.copy_from_slice(src);
-        return out;
-    }
-    let norm = 1.0 / (2 * r + 1) as f64;
-    let row = w * ch;
-    for_chunks(&mut out, row, |start, dst| {
-        let s = &src[start..start + row];
-        for c in 0..ch {
-            let at = |x: isize| s[(x.clamp(0, w as isize - 1) as usize) * ch + c] as f64;
-            let mut sum: f64 = (-(r as isize)..=r as isize).map(at).sum();
-            for x in 0..w {
-                dst[x * ch + c] = (sum * norm) as f32;
-                sum += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
-            }
-        }
-    });
+    box_x_into(src, &mut out, w, ch, r, 1);
     out
 }
 
-/// Mean over 2r + 1 rows along y, edges extended; columns split between threads.
-pub fn box_y(src: &[f32], w: usize, ch: usize, r: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; src.len()];
+/// Mean over 2r + 1 rows along y, edges extended; each thread takes a band of rows.
+fn box_y_into(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
     if r == 0 {
-        out.copy_from_slice(src);
-        return out;
+        dst.copy_from_slice(src);
+        return;
     }
-    let h = src.len() / (w * ch);
     let row = w * ch;
+    let h = src.len() / row;
     let norm = 1.0 / (2 * r + 1) as f64;
-    let n = threads().min(row);
-    let per = row.div_ceil(n);
-    let dst = Ptr(out.as_mut_ptr());
-    thread::scope(|s| {
-        for t in 0..n {
-            let (a, b) = (t * per, ((t + 1) * per).min(row));
-            if a >= b {
-                continue;
+    let line = |y: isize| {
+        let y = y.clamp(0, h as isize - 1) as usize;
+        &src[y * row..(y + 1) * row]
+    };
+    for_parts(dst, row, |start, part| {
+        let y0 = start / row;
+        let mut sum = vec![0.0f64; row];
+        for k in -(r as isize)..=r as isize {
+            for (acc, v) in sum.iter_mut().zip(line(y0 as isize + k)) {
+                *acc += *v as f64;
             }
-            let dst = &dst;
-            s.spawn(move || {
-                let line = |y: isize| {
-                    let y = y.clamp(0, h as isize - 1) as usize;
-                    &src[y * row + a..y * row + b]
-                };
-                let mut sum = vec![0.0f64; b - a];
-                for y in -(r as isize)..=r as isize {
-                    for (acc, v) in sum.iter_mut().zip(line(y)) {
-                        *acc += *v as f64;
-                    }
-                }
-                for y in 0..h {
-                    // SAFETY: each thread writes its own column range [a, b) of every row.
-                    let o =
-                        unsafe { std::slice::from_raw_parts_mut(dst.0.add(y * row + a), b - a) };
-                    let (add, sub) = (
-                        line(y as isize + r as isize + 1),
-                        line(y as isize - r as isize),
-                    );
-                    for i in 0..b - a {
-                        o[i] = (sum[i] * norm) as f32;
-                        sum[i] += add[i] as f64 - sub[i] as f64;
-                    }
-                }
-            });
+        }
+        for (j, o) in part.chunks_mut(row).enumerate() {
+            let y = (y0 + j) as isize;
+            let (add, sub) = (line(y + r as isize + 1), line(y - r as isize));
+            for i in 0..row {
+                o[i] = (sum[i] * norm) as f32;
+                sum[i] += add[i] as f64 - sub[i] as f64;
+            }
         }
     });
+}
+
+/// Mean over 2r + 1 rows along y, edges extended.
+pub fn box_y(src: &[f32], w: usize, ch: usize, r: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; src.len()];
+    box_y_into(src, &mut out, w, ch, r);
     out
 }
 
@@ -92,14 +116,13 @@ pub fn box_radius(sigma: f64) -> usize {
 /// Three box passes per axis, y first, as the reference.
 pub fn gaussian_blur(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
     let r = box_radius(sigma);
-    let mut img = src.to_vec();
-    for _ in 0..3 {
-        img = box_y(&img, w, ch, r);
-    }
-    for _ in 0..3 {
-        img = box_x(&img, w, ch, r);
-    }
-    img
+    let mut a = vec![0.0f32; src.len()];
+    let mut b = vec![0.0f32; src.len()];
+    box_y_into(src, &mut a, w, ch, r);
+    box_y_into(&a, &mut b, w, ch, r);
+    box_y_into(&b, &mut a, w, ch, r);
+    box_x_into(&a, &mut b, w, ch, r, 3);
+    b
 }
 
 /// 2D box mean of one plane: y first, then x, as the reference's `_box`.
@@ -195,34 +218,55 @@ pub fn resize_with(
     out_h: usize,
     bbox: Option<(f64, f64, f64, f64)>,
 ) -> Vec<f32> {
+    resize_ch(filter, src, w, h, 1, out_w, out_h, bbox)
+}
+
+/// [`resize_with`] of each channel of an interleaved buffer of `ch` channels.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_ch(
+    filter: Filter,
+    src: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    out_w: usize,
+    out_h: usize,
+    bbox: Option<(f64, f64, f64, f64)>,
+) -> Vec<f32> {
     let (x0, y0, x1, y1) = bbox.unwrap_or((0.0, 0.0, w as f64, h as f64));
     let cx = coeffs(filter, w, x0, x1, out_w);
     let cy = coeffs(filter, h, y0, y1, out_h);
-    let mut tmp = vec![0.0f32; out_w * h];
-    for_chunks(&mut tmp, out_w, |start, dst| {
-        let y = start / out_w;
-        let line = &src[y * w..(y + 1) * w];
-        for (xx, d) in dst.iter_mut().enumerate() {
-            let k = &cx.weights[xx];
-            let base = cx.first[xx];
-            *d = k
-                .iter()
-                .enumerate()
-                .map(|(i, &c)| c * line[base + i] as f64)
-                .sum::<f64>() as f32;
+    let (row_in, row_out) = (w * ch, out_w * ch);
+    let mut tmp = vec![0.0f32; row_out * h];
+    for_chunks(&mut tmp, row_out, |start, dst| {
+        let y = start / row_out;
+        let line = &src[y * row_in..(y + 1) * row_in];
+        for xx in 0..out_w {
+            let (k, base) = (&cx.weights[xx], cx.first[xx]);
+            for c in 0..ch {
+                let mut acc = 0.0f64;
+                for (i, &kv) in k.iter().enumerate() {
+                    acc += kv * line[(base + i) * ch + c] as f64;
+                }
+                dst[xx * ch + c] = acc as f32;
+            }
         }
     });
-    let mut out = vec![0.0f32; out_w * out_h];
-    for_chunks(&mut out, out_w, |start, dst| {
-        let yy = start / out_w;
-        let k = &cy.weights[yy];
-        let base = cy.first[yy];
-        for (x, d) in dst.iter_mut().enumerate() {
-            *d = k
-                .iter()
-                .enumerate()
-                .map(|(i, &c)| c * tmp[(base + i) * out_w + x] as f64)
-                .sum::<f64>() as f32;
+    let mut out = vec![0.0f32; row_out * out_h];
+    for_parts(&mut out, row_out, |start, part| {
+        let mut acc = vec![0.0f64; row_out];
+        for (j, dst) in part.chunks_mut(row_out).enumerate() {
+            let yy = start / row_out + j;
+            acc.iter_mut().for_each(|a| *a = 0.0);
+            for (i, &kv) in cy.weights[yy].iter().enumerate() {
+                let line = &tmp[(cy.first[yy] + i) * row_out..][..row_out];
+                for (a, &v) in acc.iter_mut().zip(line) {
+                    *a += kv * v as f64;
+                }
+            }
+            for (d, a) in dst.iter_mut().zip(&acc) {
+                *d = *a as f32;
+            }
         }
     });
     out
@@ -231,44 +275,35 @@ pub fn resize_with(
 /// Pillow `Image.reduce(f)` of one float plane: mean of each f x f block, partial blocks at the
 /// right and bottom edges averaged over the pixels they have.
 pub fn reduce(src: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, usize, usize) {
+    reduce_ch(src, w, h, 1, f)
+}
+
+/// [`reduce`] of each channel of an interleaved buffer of `ch` channels.
+pub fn reduce_ch(src: &[f32], w: usize, h: usize, ch: usize, f: usize) -> (Vec<f32>, usize, usize) {
     let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
-    let mut out = vec![0.0f32; ow * oh];
-    for_chunks(&mut out, ow, |start, dst| {
-        let oy = start / ow;
+    let mut out = vec![0.0f32; ow * oh * ch];
+    for_chunks(&mut out, ow * ch, |start, dst| {
+        let oy = start / (ow * ch);
         let (ya, yb) = (oy * f, ((oy + 1) * f).min(h));
-        for (ox, d) in dst.iter_mut().enumerate() {
+        for ox in 0..ow {
             let (xa, xb) = (ox * f, ((ox + 1) * f).min(w));
-            let mut s = 0.0f64;
-            for y in ya..yb {
-                s += src[y * w + xa..y * w + xb]
-                    .iter()
-                    .map(|&v| v as f64)
-                    .sum::<f64>();
+            let n = ((yb - ya) * (xb - xa)) as f64;
+            for c in 0..ch {
+                let mut s = 0.0f64;
+                for y in ya..yb {
+                    let line = &src[(y * w + xa) * ch..(y * w + xb) * ch];
+                    s += line
+                        .iter()
+                        .skip(c)
+                        .step_by(ch)
+                        .map(|&v| v as f64)
+                        .sum::<f64>();
+                }
+                dst[ox * ch + c] = (s / n) as f32;
             }
-            *d = (s / ((yb - ya) * (xb - xa)) as f64) as f32;
         }
     });
     (out, ow, oh)
-}
-
-/// Splits an interleaved RGB buffer into three planes.
-pub fn planes(rgb: &[f32]) -> [Vec<f32>; 3] {
-    let n = rgb.len() / 3;
-    let mut p = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
-    for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
-        for c in 0..3 {
-            p[c][i] = px[c];
-        }
-    }
-    p
-}
-
-pub fn interleave(p: &[Vec<f32>; 3]) -> Vec<f32> {
-    let mut out = vec![0.0f32; p[0].len() * 3];
-    for (i, px) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        *px = [p[0][i], p[1][i], p[2][i]];
-    }
-    out
 }
 
 #[cfg(test)]

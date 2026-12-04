@@ -5,9 +5,9 @@
 
 use crate::color::{ACESCG_Y, SCENE_GREY, dot, smoothstep};
 use crate::image::Image;
-use crate::parallel::for_chunks;
+use crate::parallel::{map_px, threads, update_px};
 use crate::params::Params;
-use crate::resample::{box_2d, resize};
+use crate::resample::{Filter, box_2d, resize, resize_ch};
 
 const WORK_SIDE: f64 = 512.0;
 const FLOOR: f32 = 1e-6;
@@ -29,15 +29,9 @@ pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> 
         b[i] = mean[i] - a[i] * mean[i];
     }
     let (a, b) = (box_2d(&a, sw, r), box_2d(&b, sw, r));
-    let (a, b) = (
-        resize(&a, sw, sh, w, h, None),
-        resize(&b, sw, sh, w, h, None),
-    );
-    log_y
-        .iter()
-        .zip(a.iter().zip(&b))
-        .map(|(l, (a, b))| a * l + b)
-        .collect()
+    let ab: Vec<f32> = a.iter().zip(&b).flat_map(|(a, b)| [*a, *b]).collect();
+    let ab = resize_ch(Filter::Bilinear, &ab, sw, sh, 2, w, h, None);
+    map_px::<2, 1, _>(&ab, |i, [a, b]| [a * log_y[i] + b])
 }
 
 /// Change of the base (EV, <= 0) for a base in EV above mid grey.
@@ -46,6 +40,34 @@ pub fn compression_ev(base: f32, p: &Params) -> f32 {
     let hr = p.highlight_headroom_ev;
     let e = (base - p.highlight_compress_ev).max(0.0);
     p.highlight_compress * (hr * (e / hr).tanh() - e)
+}
+
+/// Largest value of each channel over the frame.
+fn channel_max(rgb: &[f32]) -> [f32; 3] {
+    let n = threads();
+    let per = (rgb.len() / 3).div_ceil(n) * 3;
+    std::thread::scope(|s| {
+        let parts: Vec<_> = rgb
+            .chunks(per.max(3))
+            .map(|part| {
+                s.spawn(move || {
+                    let mut m = [f32::NEG_INFINITY; 3];
+                    for v in part.as_chunks::<3>().0 {
+                        for c in 0..3 {
+                            m[c] = m[c].max(v[c]);
+                        }
+                    }
+                    m
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .fold([f32::NEG_INFINITY; 3], |a, b| {
+                [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
+            })
+    })
 }
 
 #[inline(always)]
@@ -57,12 +79,8 @@ pub fn compress(ws: &Image, p: &Params) -> Image {
     if p.highlight_compress <= 0.0 {
         return ws.clone();
     }
-    let px = ws.data.as_chunks::<3>().0;
-    let y: Vec<f32> = px.iter().map(|&v| dot(v, ACESCG_Y)).collect();
-    let log_y: Vec<f32> = y
-        .iter()
-        .map(|&v| (v.max(FLOOR) / SCENE_GREY).log2())
-        .collect();
+    let y = map_px::<3, 1, _>(&ws.data, |_, v| [dot(v, ACESCG_Y)]);
+    let log_y = map_px::<1, 1, _>(&y, |_, [v]| [(v.max(FLOOR) / SCENE_GREY).log2()]);
     if log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= p.highlight_compress_ev {
         return ws.clone();
     }
@@ -74,28 +92,19 @@ pub fn compress(ws: &Image, p: &Params) -> Image {
         p.highlight_compress_radius,
         edge * edge,
     );
-    let mut top = [f32::NEG_INFINITY; 3];
-    for v in px {
-        for c in 0..3 {
-            top[c] = top[c].max(v[c]);
-        }
-    }
+    let top = channel_max(&ws.data);
     let inv = top.map(|t| 1.0 / t.max(FLOOR));
     let mut out = ws.clone();
-    for_chunks(&mut out.data, ws.width * 3, |start, line| {
-        let first = start / 3;
-        for (j, o) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let i = first + j;
-            let mut delta = compression_ev(base[i], p);
-            let squeezed = (delta * -0.5).clamp(0.0, 1.0);
-            let near = middle([o[0] * inv[0], o[1] * inv[1], o[2] * inv[2]]);
-            let cw = smoothstep(0.75, 0.95, near) * squeezed;
-            if p.highlight_detail > 0.0 {
-                delta += p.highlight_detail * squeezed * (log_y[i] - base[i]);
-            }
-            let gain = delta.exp2();
-            *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
+    update_px::<3, _>(&mut out.data, |i, o| {
+        let mut delta = compression_ev(base[i], p);
+        let squeezed = (delta * -0.5).clamp(0.0, 1.0);
+        let near = middle([o[0] * inv[0], o[1] * inv[1], o[2] * inv[2]]);
+        let cw = smoothstep(0.75, 0.95, near) * squeezed;
+        if p.highlight_detail > 0.0 {
+            delta += p.highlight_detail * squeezed * (log_y[i] - base[i]);
         }
+        let gain = delta.exp2();
+        *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
     });
     out
 }

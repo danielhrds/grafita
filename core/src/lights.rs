@@ -4,12 +4,12 @@
 //! pushed out of gamut brought back towards grey L 0.5 at constant hue.
 
 use crate::color::{
-    ACESCG_Y, dot, linear_to_oklab, oklab_to_linear, scene_oklab, smoothstep, srgb_eotf, srgb_oetf,
-    wrap,
+    ACESCG_Y, dot, eotf, linear_to_oklab, oetf, oklab_to_linear, scene_oklab, smoothstep,
+    srgb_eotf, wrap,
 };
 use crate::image::Image;
 use crate::lut::Lut3D;
-use crate::parallel::for_chunks;
+use crate::parallel::{map_px, update_px};
 use crate::params::Params;
 use crate::resample::{gaussian_blur, resize};
 
@@ -146,57 +146,51 @@ pub fn restore(out: &Image, ws: &Image, p: &Params, lut: &Lut3D) -> Image {
         return out.clone();
     }
     let (width, height) = (ws.width, ws.height);
-    let mut src: Vec<f32> = ws
-        .data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|&v| scene_oklab(v))
-        .collect();
+    let mut src = map_px::<3, 3, _>(&ws.data, |_, v| scene_oklab(v));
     let sigma = SMOOTH * width.max(height) as f64;
     if sigma >= 0.5 {
         src = gaussian_blur(&src, width, 3, sigma);
     }
     let src3 = src.as_chunks::<3>().0;
-    let w: Vec<f32> = src3.iter().map(|&v| light_weight(v)).collect();
+    let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
     if w.iter().all(|&v| v == 0.0) {
         return out.clone();
     }
     let area = (p.light_hue_area > 0.0).then(|| area_hue(&src, &w, width, height));
     let grey = (p.light_lift > 0.0).then(|| GreyAxis::new(lut));
     let red_turn = p.light_red_hue.to_radians();
+    let ws3 = ws.data.as_chunks::<3>().0;
     let mut res = out.clone();
-    for_chunks(&mut res.data, width * 3, |start, line| {
-        let first = start / 3;
-        for (j, px) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let i = first + j;
-            let wi = w[i];
-            let s = src3[i];
-            let mut lab = linear_to_oklab(px.map(srgb_eotf));
-            let mut c = lab[1].hypot(lab[2]);
-            let mut h = lab[2].atan2(lab[1]);
-            let mut target = s[2].atan2(s[1]);
-            if let Some(area) = &area {
-                target += p.light_hue_area * wrap(area[i] - target);
-            }
-            if p.light_red_hue != 0.0 {
-                let off = wrap(target - RED_HUE).abs();
-                target += red_turn * (1.0 - smoothstep(RED_FULL, RED_ZERO, off));
-            }
-            h += p.light_hue_keep * wi * wrap(target - h);
-            c *= 1.0 + wi * (p.light_chroma - 1.0);
-            if let Some(g) = &grey {
-                let gl = g.at(dot(ws.data[i * 3..i * 3 + 3].try_into().unwrap(), ACESCG_Y));
-                lab[0] += p.light_lift * wi * (gl - lab[0]).max(0.0);
-            }
-            if p.light_floor > 0.0 {
-                let floor = p.light_floor * saturation(s) * lab[0].clamp(0.0, 1.0);
-                c += wi * (floor - c).max(0.0);
-            }
-            lab[1] = c * h.cos();
-            lab[2] = c * h.sin();
-            *px = fit_gamut(lab).map(|v| srgb_oetf(v.clamp(0.0, 1.0)));
+    // Pixels of no weight come back unchanged (the reference converts them to Oklab and back).
+    update_px::<3, _>(&mut res.data, |i, px| {
+        let wi = w[i];
+        if wi == 0.0 {
+            return;
         }
+        let s = src3[i];
+        let mut lab = linear_to_oklab(px.map(eotf));
+        let mut c = lab[1].hypot(lab[2]);
+        let mut h = lab[2].atan2(lab[1]);
+        let mut target = s[2].atan2(s[1]);
+        if let Some(area) = &area {
+            target += p.light_hue_area * wrap(area[i] - target);
+        }
+        if p.light_red_hue != 0.0 {
+            let off = wrap(target - RED_HUE).abs();
+            target += red_turn * (1.0 - smoothstep(RED_FULL, RED_ZERO, off));
+        }
+        h += p.light_hue_keep * wi * wrap(target - h);
+        c *= 1.0 + wi * (p.light_chroma - 1.0);
+        if let Some(g) = &grey {
+            lab[0] += p.light_lift * wi * (g.at(dot(ws3[i], ACESCG_Y)) - lab[0]).max(0.0);
+        }
+        if p.light_floor > 0.0 {
+            let floor = p.light_floor * saturation(s) * lab[0].clamp(0.0, 1.0);
+            c += wi * (floor - c).max(0.0);
+        }
+        lab[1] = c * h.cos();
+        lab[2] = c * h.sin();
+        *px = fit_gamut(lab).map(oetf);
     });
     res
 }

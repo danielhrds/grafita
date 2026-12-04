@@ -2,9 +2,9 @@
 //! engine's `render/finish.py`): soften, saturation, highlight warmth, mid-tone darkening and
 //! an S curve on lightness around a pivot.
 
-use crate::color::{linear_to_oklab, oklab_to_linear, smoothstep, srgb_eotf, srgb_oetf};
+use crate::color::{Curve, eotf, linear_to_oklab, oetf, oklab_to_linear, smoothstep};
 use crate::image::Image;
-use crate::parallel::for_chunks;
+use crate::parallel::update_px;
 use crate::params::Params;
 use crate::resample::gaussian_blur;
 
@@ -15,12 +15,6 @@ const MID_B: f32 = 1.8;
 fn mid_norm() -> f32 {
     let peak = MID_C as f64 / (MID_C as f64 + MID_B as f64);
     (1.0 / (peak.powf(MID_C as f64) * (1.0 - peak).powf(MID_B as f64))) as f32
-}
-
-#[inline(always)]
-fn mid_darken_shape(l: f32, norm: f32) -> f32 {
-    let t = l.clamp(0.0, 1.0);
-    norm * t.powf(MID_C) * (1.0 - t).powf(MID_B)
 }
 
 /// Holds 0, 1 and the pivot; slope k = 2^(contrast / 2) at the pivot.
@@ -53,42 +47,43 @@ pub fn apply(img: &Image, p: &Params) -> Image {
         if sigma >= 0.3 {
             let blur = gaussian_blur(&img.data, img.width, 3, sigma);
             let s = p.finish_soften;
-            for (o, b) in out.data.iter_mut().zip(blur) {
-                *o += s * (b - *o);
-            }
+            update_px::<3, _>(&mut out.data, |i, px| {
+                for c in 0..3 {
+                    px[c] += s * (blur[i * 3 + c] - px[c]);
+                }
+            });
         }
     }
     let tone = p.finish_mid_darken > 0.0
         || p.finish_contrast != 0.0
         || p.finish_highlight_warmth != 0.0
         || p.finish_saturation != 1.0;
-    let norm = mid_norm();
-    let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
-    let row = img.width * 3;
-    for_chunks(&mut out.data, row, |_, line| {
-        for px in line.as_chunks_mut::<3>().0 {
-            if tone {
-                let lin = px.map(|v| srgb_eotf(v.clamp(0.0, 1.0)));
-                let mut lab = linear_to_oklab(lin);
-                let l = lab[0];
-                if p.finish_saturation != 1.0 {
-                    lab[1] *= p.finish_saturation;
-                    lab[2] *= p.finish_saturation;
-                }
-                if p.finish_highlight_warmth != 0.0 {
-                    lab[2] += p.finish_highlight_warmth * smoothstep(0.55, 0.85, l);
-                }
-                if p.finish_mid_darken > 0.0 {
-                    lab[0] = l - p.finish_mid_darken * mid_darken_shape(l, norm);
-                }
-                if p.finish_contrast != 0.0 {
-                    lab[0] = s_curve(lab[0], k, p.finish_pivot);
-                }
-                *px = oklab_to_linear(lab).map(|v| srgb_oetf(v.clamp(0.0, 1.0)));
+    if tone {
+        let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
+        let norm = mid_norm() as f64;
+        let mid = (p.finish_mid_darken > 0.0)
+            .then(|| Curve::new(|t| norm * t.powf(MID_C as f64) * (1.0 - t).powf(MID_B as f64)));
+        update_px::<3, _>(&mut out.data, |_, px| {
+            let mut lab = linear_to_oklab(px.map(eotf));
+            let l = lab[0];
+            if p.finish_saturation != 1.0 {
+                lab[1] *= p.finish_saturation;
+                lab[2] *= p.finish_saturation;
             }
-            *px = px.map(|v| v.clamp(0.0, 1.0));
-        }
-    });
+            if p.finish_highlight_warmth != 0.0 {
+                lab[2] += p.finish_highlight_warmth * smoothstep(0.55, 0.85, l);
+            }
+            if let Some(mid) = &mid {
+                lab[0] = l - p.finish_mid_darken * mid.at(l);
+            }
+            if p.finish_contrast != 0.0 {
+                lab[0] = s_curve(lab[0], k, p.finish_pivot);
+            }
+            *px = oklab_to_linear(lab).map(oetf);
+        });
+    } else {
+        out.data.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+    }
     out
 }
 
@@ -109,7 +104,8 @@ mod tests {
     fn mid_darken_peaks_at_one() {
         let n = mid_norm();
         let peak = MID_C / (MID_C + MID_B);
-        assert!((mid_darken_shape(peak, n) - 1.0).abs() < 1e-5);
+        let shape = n * peak.powf(MID_C) * (1.0 - peak).powf(MID_B);
+        assert!((shape - 1.0).abs() < 1e-5);
     }
 
     #[test]

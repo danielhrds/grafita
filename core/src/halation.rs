@@ -4,8 +4,9 @@
 //! Gaussians of widths radius * sqrt(k), weights halving; wide ones run on a reduced copy.
 
 use crate::image::Image;
+use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
-use crate::resample::{gaussian_blur, interleave, planes, reduce, resize};
+use crate::resample::{Filter, gaussian_blur, reduce_ch, resize_ch};
 
 const BOUNCES: usize = 3;
 const DECAY: f64 = 0.5;
@@ -21,36 +22,28 @@ pub fn kernel(radius_px: f64) -> Vec<(f32, f64)> {
 
 fn spread(rgb: &[f32], w: usize, h: usize, radius_px: f64) -> Vec<f32> {
     let f = ((radius_px / MIN_SIGMA).floor() as usize).max(1);
-    let (src, sw) = if f == 1 {
-        (rgb.to_vec(), w)
+    let reduced;
+    let (src, sw, sh) = if f == 1 {
+        (rgb, w, h)
     } else {
-        let p = planes(rgb);
-        let r: Vec<_> = p.iter().map(|c| reduce(c, w, h, f)).collect();
-        let sw = r[0].1;
-        (
-            interleave(&[r[0].0.clone(), r[1].0.clone(), r[2].0.clone()]),
-            sw,
-        )
+        let (r, sw, sh) = reduce_ch(rgb, w, h, 3, f);
+        reduced = r;
+        (&reduced[..], sw, sh)
     };
     let mut field = vec![0.0f32; src.len()];
     for (k, s) in kernel(radius_px) {
-        let b = gaussian_blur(&src, sw, 3, s / f as f64);
-        for (o, v) in field.iter_mut().zip(b) {
-            *o += k * v;
-        }
+        let b = gaussian_blur(src, sw, 3, s / f as f64);
+        for_chunks(&mut field, 3 * 4096, |start, part| {
+            for (o, v) in part.iter_mut().zip(&b[start..]) {
+                *o += k * v;
+            }
+        });
     }
     if f == 1 {
         return field;
     }
-    let sh = src.len() / (3 * sw);
     let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
-    let p = planes(&field);
-    let up = [
-        resize(&p[0], sw, sh, w, h, bbox),
-        resize(&p[1], sw, sh, w, h, bbox),
-        resize(&p[2], sw, sh, w, h, bbox),
-    ];
-    interleave(&up)
+    resize_ch(Filter::Bilinear, &field, sw, sh, 3, w, h, bbox)
 }
 
 pub fn apply(ws: &Image, p: &Params) -> Image {
@@ -59,13 +52,15 @@ pub fn apply(ws: &Image, p: &Params) -> Image {
     }
     let radius_px = p.halation_radius as f64 * ws.width.max(ws.height) as f64;
     let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
-    let pos: Vec<f32> = ws.data.iter().map(|v| v.max(0.0)).collect();
+    let pos = map_px::<3, 3, _>(&ws.data, |_, v| v.map(|x| x.max(0.0)));
     let field = spread(&pos, ws.width, ws.height, radius_px);
+    drop(pos);
     let mut out = ws.clone();
-    for (i, (o, f)) in out.data.iter_mut().zip(field).enumerate() {
-        let k = a[i % 3];
-        *o = (*o + k * f) / (1.0 + k);
-    }
+    update_px::<3, _>(&mut out.data, |i, px| {
+        for c in 0..3 {
+            px[c] = (px[c] + a[c] * field[i * 3 + c]) / (1.0 + a[c]);
+        }
+    });
     out
 }
 
