@@ -1,0 +1,147 @@
+//! Render parameters used by the core, with the reference engine's names and defaults. Read
+//! from `key = value` lines (a subset of TOML: numbers only, `#` comments).
+
+use std::io;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Params {
+    pub halation_amount: f32,
+    pub halation_radius: f32,
+    pub halation_tint: f32,
+    pub highlight_compress: f32,
+    pub highlight_compress_ev: f32,
+    pub highlight_headroom_ev: f32,
+    pub highlight_compress_radius: f32,
+    pub highlight_compress_edge: f32,
+    pub highlight_detail: f32,
+    pub light_hue_keep: f32,
+    pub light_chroma: f32,
+    pub light_hue_area: f32,
+    pub light_lift: f32,
+    pub light_red_hue: f32,
+    pub light_floor: f32,
+    pub finish_mid_darken: f32,
+    pub finish_contrast: f32,
+    pub finish_pivot: f32,
+    pub finish_highlight_warmth: f32,
+    pub finish_saturation: f32,
+    pub finish_soften: f32,
+    pub finish_soften_radius: f32,
+    pub grain_amount: f32,
+    pub grain_size: f32,
+    pub grain_shadows: f32,
+    pub grain_highlights: f32,
+    pub grain_colour: f32,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            halation_amount: 0.0,
+            halation_radius: 0.0019,
+            halation_tint: 0.3,
+            highlight_compress: 0.0,
+            highlight_compress_ev: 2.0,
+            highlight_headroom_ev: 1.5,
+            highlight_compress_radius: 0.03,
+            highlight_compress_edge: 0.5,
+            highlight_detail: 0.0,
+            light_hue_keep: 0.0,
+            light_chroma: 1.0,
+            light_hue_area: 0.0,
+            light_lift: 0.0,
+            light_red_hue: 0.0,
+            light_floor: 0.0,
+            finish_mid_darken: 0.0,
+            finish_contrast: 0.0,
+            finish_pivot: 0.35,
+            finish_highlight_warmth: 0.0,
+            finish_saturation: 1.0,
+            finish_soften: 0.0,
+            finish_soften_radius: 3.0,
+            grain_amount: 0.0,
+            grain_size: 1.5,
+            grain_shadows: 0.4,
+            grain_highlights: 0.4,
+            grain_colour: 0.0,
+        }
+    }
+}
+
+impl Params {
+    /// Sets one parameter by name; unknown names are an error.
+    pub fn set(&mut self, key: &str, v: f32) -> io::Result<()> {
+        let slot = match key {
+            "halation_amount" => &mut self.halation_amount,
+            "halation_radius" => &mut self.halation_radius,
+            "halation_tint" => &mut self.halation_tint,
+            "highlight_compress" => &mut self.highlight_compress,
+            "highlight_compress_ev" => &mut self.highlight_compress_ev,
+            "highlight_headroom_ev" => &mut self.highlight_headroom_ev,
+            "highlight_compress_radius" => &mut self.highlight_compress_radius,
+            "highlight_compress_edge" => &mut self.highlight_compress_edge,
+            "highlight_detail" => &mut self.highlight_detail,
+            "light_hue_keep" => &mut self.light_hue_keep,
+            "light_chroma" => &mut self.light_chroma,
+            "light_hue_area" => &mut self.light_hue_area,
+            "light_lift" => &mut self.light_lift,
+            "light_red_hue" => &mut self.light_red_hue,
+            "light_floor" => &mut self.light_floor,
+            "finish_mid_darken" => &mut self.finish_mid_darken,
+            "finish_contrast" => &mut self.finish_contrast,
+            "finish_pivot" => &mut self.finish_pivot,
+            "finish_highlight_warmth" => &mut self.finish_highlight_warmth,
+            "finish_saturation" => &mut self.finish_saturation,
+            "finish_soften" => &mut self.finish_soften,
+            "finish_soften_radius" => &mut self.finish_soften_radius,
+            "grain_amount" => &mut self.grain_amount,
+            "grain_size" => &mut self.grain_size,
+            "grain_shadows" => &mut self.grain_shadows,
+            "grain_highlights" => &mut self.grain_highlights,
+            "grain_colour" => &mut self.grain_colour,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown parameter {key}"),
+                ));
+            }
+        };
+        *slot = v;
+        Ok(())
+    }
+
+    pub fn parse(text: &str) -> io::Result<Self> {
+        let mut p = Self::default();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("expected key = value: {line}"),
+                )
+            })?;
+            let v: f32 = v.trim().parse().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("not a number: {line}"))
+            })?;
+            p.set(k.trim(), v)?;
+        }
+        Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sets_known_and_rejects_unknown() {
+        let p = Params::parse("halation_amount = 0.15 # preset\n\nfinish_soften=0.3").unwrap();
+        assert_eq!(p.halation_amount, 0.15);
+        assert_eq!(p.finish_soften, 0.3);
+        assert_eq!(p.grain_size, 1.5);
+        assert!(Params::parse("nope = 1").is_err());
+    }
+}

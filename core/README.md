@@ -8,7 +8,17 @@ used (largest difference in float and in 8-bit output).
 
 | stage | module | status |
 |---|---|---|
-| 3D film table (tetrahedral, log2 input) | `lut` | ported; matches the reference to 1.2e-7, 8-bit output identical but for rounding (under 0.001 % of pixels, 1 level) |
+| halation | `halation` | identical to the reference (float difference 0) |
+| local highlight compression | `highlights` | float difference under 2e-5, 8-bit identical |
+| 3D film table (tetrahedral, log2 input) | `lut` | float difference 1.2e-7; 8-bit 1 level in under 0.001 % of pixels |
+| colour of saturated lights | `lights` | float difference under 8e-4; 8-bit 1 level in under 0.01 % |
+| finish (soften, saturation, warmth, mid darken, S curve) | `finish` | float difference under 2e-6; 8-bit 1 level in under 0.01 % |
+| grain | `grain` | own random numbers; same standard deviation per tone band as the reference |
+| whole film render | `pipeline` | 8-bit 1 level in under 0.01 % of pixels without grain |
+
+Shared pieces: `resample` (box and near-Gaussian blurs with float64 sums, Pillow's bilinear and
+bicubic resize and block reduce), `color` (matrices and Oklab), `params` (names and defaults of
+the reference's render parameters).
 
 ## Files
 
@@ -23,5 +33,10 @@ cargo test --release
 cargo build --release --target aarch64-linux-android   # needs the Android NDK linker
 ```
 
-`inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame and prints the time.
+- `inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
+  scene-linear frame and prints the time of each stage. PARAMS is a file of `key = value` lines.
+- `inspo-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]` runs one stage
+  (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
+- `inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
+
 No dependencies outside the standard library; threads come from `std::thread::scope`.

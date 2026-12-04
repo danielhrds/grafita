@@ -1,7 +1,16 @@
 //! Production render core. Mirrors the reference engine in `engine/` (Python), stage by stage;
 //! each stage is checked against it on real frames before it is used.
 
+pub mod color;
+pub mod finish;
+pub mod grain;
+pub mod halation;
+pub mod highlights;
 pub mod image;
+pub mod lights;
 pub mod lut;
 pub mod npy;
 pub mod parallel;
+pub mod params;
+pub mod pipeline;
+pub mod resample;

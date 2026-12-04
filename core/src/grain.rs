@@ -1,0 +1,222 @@
+//! Film-like grain on the display-encoded image (see the reference engine's `render/grain.py`):
+//! a fine and a twice-as-coarse layer of filtered noise, mixed at unit standard deviation, its
+//! strength following the tone of each pixel. Noise is drawn at the grain's own resolution and
+//! scaled up with a bicubic filter. The pattern is seeded from the image, so the same photo
+//! always gets the same grain; it is statistically, not numerically, the reference's.
+
+use crate::image::Image;
+use crate::parallel::for_chunks;
+use crate::params::Params;
+use crate::resample::{Filter, resize_with};
+
+const REFERENCE_SIDE: f64 = 4000.0;
+const COARSE_SHARE: f32 = 0.3;
+const LEVELS: usize = 1024;
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+#[inline(always)]
+fn splitmix(x: &mut u64) -> u64 {
+    *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// xoshiro256+ with Box-Muller normals.
+struct Rng([u64; 4]);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        let mut s = seed;
+        Self([
+            splitmix(&mut s),
+            splitmix(&mut s),
+            splitmix(&mut s),
+            splitmix(&mut s),
+        ])
+    }
+
+    #[inline(always)]
+    fn next(&mut self) -> u64 {
+        let s = &mut self.0;
+        let r = s[0].wrapping_add(s[3]);
+        let t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3].rotate_left(45);
+        r
+    }
+
+    /// Uniform in (0, 1].
+    #[inline(always)]
+    fn uniform(&mut self) -> f32 {
+        ((self.next() >> 40) as f32 + 1.0) * (1.0 / (1u64 << 24) as f32)
+    }
+
+    #[inline(always)]
+    fn normal_pair(&mut self) -> (f32, f32) {
+        let r = (-2.0 * self.uniform().ln()).sqrt();
+        let (s, c) = (std::f32::consts::TAU * self.uniform()).sin_cos();
+        (r * c, r * s)
+    }
+}
+
+/// Seed from a sparse sample of the image (64-bit FNV-1a of its bytes).
+pub fn seed(img: &Image) -> u64 {
+    let step = (img.height / 64).max(1);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for y in (0..img.height).step_by(step) {
+        for x in (0..img.width).step_by(step) {
+            let o = (y * img.width + x) * 3;
+            for v in &img.data[o..o + 3] {
+                for b in v.to_le_bytes() {
+                    h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+    }
+    h
+}
+
+/// Standard normal noise (h, w); rows get their own streams, so the result does not depend on
+/// how the work is split between threads.
+fn noise(seed: u64, w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    for_chunks(&mut out, w, |start, row| {
+        let mut rng = Rng::new(seed ^ ((start / w) as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
+        for pair in row.chunks_mut(2) {
+            let (a, b) = rng.normal_pair();
+            pair[0] = a;
+            if pair.len() > 1 {
+                pair[1] = b;
+            }
+        }
+    });
+    out
+}
+
+/// Unit-variance noise of the given grain size (pixels), at (h, w).
+fn layer(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
+    if scale <= 1.0 {
+        return noise(seed, w, h);
+    }
+    let sh = ((h as f64 / scale).round_ties_even() as usize).max(2);
+    let sw = ((w as f64 / scale).round_ties_even() as usize).max(2);
+    let mut big = resize_with(Filter::Bicubic, &noise(seed, sw, sh), sw, sh, w, h, None);
+    let step = ((big.len() as f64 / 250_000.0).sqrt() as usize).max(1);
+    let (mut n, mut s, mut s2) = (0usize, 0f64, 0f64);
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let v = big[y * w + x] as f64;
+            n += 1;
+            s += v;
+            s2 += v * v;
+        }
+    }
+    let mean = s / n as f64;
+    let std = (s2 / n as f64 - mean * mean).max(0.0).sqrt().max(1e-6);
+    let inv = (1.0 / std) as f32;
+    big.iter_mut().for_each(|v| *v *= inv);
+    big
+}
+
+pub fn field(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
+    let mut s = seed;
+    let fine = layer(splitmix(&mut s), w, h, scale);
+    let coarse = layer(splitmix(&mut s), w, h, 2.0 * scale);
+    let (a, b) = ((1.0 - COARSE_SHARE).sqrt(), COARSE_SHARE.sqrt());
+    fine.iter()
+        .zip(coarse)
+        .map(|(f, c)| a * f + b * c)
+        .collect()
+}
+
+/// Strength (0..1) for a display-encoded level: 1 at 0.5, `shadows` at 0, `highlights` at 1.
+pub fn response(level: f64, shadows: f64, highlights: f64) -> f64 {
+    let t = level.clamp(0.0, 1.0);
+    let lo = (2.0 * t).clamp(0.0, 1.0);
+    let hi = (2.0 * t - 1.0).clamp(0.0, 1.0);
+    let (lo, hi) = (lo * lo * (3.0 - 2.0 * lo), hi * hi * (3.0 - 2.0 * hi));
+    if t < 0.5 {
+        shadows + (1.0 - shadows) * lo
+    } else {
+        1.0 + (highlights - 1.0) * hi
+    }
+}
+
+pub fn apply(img: &Image, p: &Params) -> Image {
+    if p.grain_amount <= 0.0 {
+        return img.clone();
+    }
+    let (w, h) = (img.width, img.height);
+    let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
+    let table: Vec<f32> = (0..LEVELS)
+        .map(|i| {
+            let r = response(
+                i as f64 / (LEVELS - 1) as f64,
+                p.grain_shadows as f64,
+                p.grain_highlights as f64,
+            );
+            p.grain_amount * r as f32
+        })
+        .collect();
+    let mut s = seed(img);
+    let n = field(splitmix(&mut s), w, h, scale);
+    let colour: Vec<Vec<f32>> = if p.grain_colour > 0.0 {
+        (0..3)
+            .map(|_| field(splitmix(&mut s), w, h, scale))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = img.clone();
+    for_chunks(&mut out.data, w * 3, |start, line| {
+        let first = start / 3;
+        for (j, px) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let i = first + j;
+            let level = (px[0] * LUMA[0] + px[1] * LUMA[1] + px[2] * LUMA[2]).clamp(0.0, 1.0);
+            let k = table[(level * (LEVELS - 1) as f32) as usize];
+            let g = n[i] * k;
+            for (c, v) in px.iter_mut().enumerate() {
+                let extra = colour.get(c).map_or(0.0, |f| p.grain_colour * k * f[i]);
+                *v = (*v + g + extra).clamp(0.0, 1.0);
+            }
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_is_standard_normal() {
+        let n = noise(7, 500, 400);
+        let mean = n.iter().map(|&v| v as f64).sum::<f64>() / n.len() as f64;
+        let var = n.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / n.len() as f64;
+        assert!(
+            mean.abs() < 0.01 && (var - 1.0).abs() < 0.01,
+            "{mean} {var}"
+        );
+    }
+
+    #[test]
+    fn field_has_unit_std_and_is_repeatable() {
+        let f = field(3, 400, 300, 2.5);
+        let var = f.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / f.len() as f64;
+        assert!((var - 1.0).abs() < 0.05, "{var}");
+        assert_eq!(f, field(3, 400, 300, 2.5));
+    }
+
+    #[test]
+    fn response_hits_its_anchors() {
+        assert_eq!(response(0.0, 0.4, 0.6), 0.4);
+        assert_eq!(response(0.5, 0.4, 0.6), 1.0);
+        assert_eq!(response(1.0, 0.4, 0.6), 0.6);
+    }
+}
