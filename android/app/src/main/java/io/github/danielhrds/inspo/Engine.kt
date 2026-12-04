@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 class Engine(private val context: Context) {
     private val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private var handle = 0L
+    /** Capture metadata of the open photo, copied into exports. */
+    private var exif = emptyMap<String, String>()
     /** Per view (0 at rest, 1 while dragging): RGBA buffer and two bitmaps used in turn. */
     private val pixels = arrayOfNulls<ByteBuffer>(2)
     private val bitmaps = Array(2) { arrayOfNulls<Bitmap>(2) }
@@ -62,12 +64,19 @@ class Engine(private val context: Context) {
         }
         val lut = readFile(lutFile)
         val (lookBuf, lookLen) = utf8(look)
+        val tags = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")!!.use { Exif.read(it.fileDescriptor) }
+        }.getOrElse {
+            android.util.Log.w("inspo", "no EXIF read: $it")
+            emptyMap()
+        }
         close()
         val h = Native.open(
             dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide, dragSide,
         )
         if (h == 0L) throw error()
         handle = h
+        exif = tags
         for (view in 0..1) {
             val w = Native.size(h, if (view == 0) 0 else 4)
             val ht = Native.size(h, if (view == 0) 1 else 5)
@@ -122,12 +131,19 @@ class Engine(private val context: Context) {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/inspo")
+                // hidden from other apps until the metadata is written
+                put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw Exception("could not create the output file")
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             bmp.recycle()
+            runCatching {
+                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h) }
+            }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
             "$name.jpg" to (System.nanoTime() - t) / 1e9
         }
 
