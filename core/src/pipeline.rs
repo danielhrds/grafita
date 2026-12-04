@@ -7,7 +7,7 @@ use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
-use crate::resample::{Filter, resize_ch};
+use crate::resample::{Filter, resize_ch_mapped};
 use crate::{finish, grain, halation, highlights, lights};
 
 fn clip(img: &mut Image) {
@@ -60,6 +60,19 @@ pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
     render_timed(ws, p, lut, Some(seed), &mut Vec::new())
 }
 
+/// Size of a `width` x `height` frame after [`downscale`] to `long_side`.
+pub fn downscaled_size(width: usize, height: usize, long_side: usize) -> (usize, usize) {
+    let long = width.max(height);
+    if long <= long_side {
+        return (width, height);
+    }
+    let s = long_side as f64 / long as f64;
+    (
+        ((width as f64 * s).round() as usize).max(1),
+        ((height as f64 * s).round() as usize).max(1),
+    )
+}
+
 /// The frame reduced so its long side is at most `long_side`, with Pillow's antialiased bilinear
 /// filter. Sizes in the render parameters are fractions of the long side, so a reduced frame
 /// renders as a reduced copy of the full render.
@@ -72,18 +85,19 @@ pub fn downscale(img: &Image, long_side: usize) -> Image {
     if long <= long_side {
         return img.clone();
     }
-    let s = long_side as f64 / long as f64;
-    let (w, h) = (
-        ((img.width as f64 * s).round() as usize).max(1),
-        ((img.height as f64 * s).round() as usize).max(1),
+    let (w, h) = downscaled_size(img.width, img.height, long_side);
+    let sqrt = |v: f32| v.abs().sqrt().copysign(v);
+    let mut data = resize_ch_mapped(
+        Filter::Bilinear,
+        &img.data,
+        img.width,
+        img.height,
+        3,
+        w,
+        h,
+        None,
+        sqrt,
     );
-    let mut enc = crate::buf::take(img.data.len());
-    enc.copy_from_slice(&img.data);
-    for_chunks(&mut enc, 1 << 16, |_, c| {
-        c.iter_mut().for_each(|v| *v = v.abs().sqrt().copysign(*v))
-    });
-    let mut data = resize_ch(Filter::Bilinear, &enc, img.width, img.height, 3, w, h, None);
-    crate::buf::give(enc);
     for_chunks(&mut data, 1 << 16, |_, c| {
         c.iter_mut().for_each(|v| *v *= v.abs())
     });

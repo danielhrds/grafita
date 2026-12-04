@@ -308,6 +308,22 @@ pub fn resize_ch(
     out_h: usize,
     bbox: Option<(f64, f64, f64, f64)>,
 ) -> Vec<f32> {
+    resize_ch_mapped(filter, src, w, h, ch, out_w, out_h, bbox, |v| v)
+}
+
+/// [`resize_ch`] of `map` applied to every source sample, without a mapped copy of the source.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_ch_mapped<F: Fn(f32) -> f32 + Sync>(
+    filter: Filter,
+    src: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    out_w: usize,
+    out_h: usize,
+    bbox: Option<(f64, f64, f64, f64)>,
+    map: F,
+) -> Vec<f32> {
     let (x0, y0, x1, y1) = bbox.unwrap_or((0.0, 0.0, w as f64, h as f64));
     let cx = coeffs(filter, w, x0, x1, out_w);
     let cy = coeffs(filter, h, y0, y1, out_h);
@@ -321,7 +337,7 @@ pub fn resize_ch(
             for c in 0..ch {
                 let mut acc = 0.0f64;
                 for (i, &kv) in k.iter().enumerate() {
-                    acc += kv * line[(base + i) * ch + c] as f64;
+                    acc += kv * map(line[(base + i) * ch + c]) as f64;
                 }
                 dst[xx * ch + c] = acc as f32;
             }
