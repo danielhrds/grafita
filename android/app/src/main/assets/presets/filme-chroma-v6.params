@@ -1,0 +1,15 @@
+finish_mid_darken = 0.16
+finish_highlight_warmth = 0.015
+finish_saturation = 0.74
+finish_soften = 0.3
+grain_amount = 0.015
+grain_size = 1.5
+highlight_compress = 1.0
+highlight_compress_ev = 2.0
+highlight_headroom_ev = 0.5
+highlight_detail = 2.0
+light_hue_keep = 1.0
+light_chroma = 1.3
+light_lift = 0.5
+light_red_hue = -6.0
+halation_amount = 0.15

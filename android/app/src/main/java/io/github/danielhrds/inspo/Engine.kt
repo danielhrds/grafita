@@ -25,10 +25,9 @@ class Engine(private val context: Context) {
     private val bitmaps = Array(2) { arrayOfNulls<Bitmap>(2) }
     private val next = IntArray(2)
 
-    /** Where the film table and the look are read from (adb push target). */
+    /** Where the film table is read from (adb push target). */
     val filesDir: File = context.getExternalFilesDir(null) ?: context.filesDir
     private val lutFile get() = File(filesDir, "film.ilut")
-    private val lookFile get() = File(filesDir, "look.params")
 
     class Opened(val width: Int, val height: Int, val info: String)
 
@@ -58,9 +57,9 @@ class Engine(private val context: Context) {
 
     private fun error(): Exception = Exception(text(1))
 
-    suspend fun open(uri: Uri, longSide: Int, dragSide: Int): Opened = withContext(thread) {
+    /** Opens a DNG with `look` (`key = value` lines) as the values renders start from. */
+    suspend fun open(uri: Uri, longSide: Int, dragSide: Int, look: String): Opened = withContext(thread) {
         if (!lutFile.exists()) throw Exception("film table missing: ${lutFile.path}")
-        val look = if (lookFile.exists()) lookFile.readText() else ""
         val dng = context.contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
             FileInputStream(fd.fileDescriptor).channel.use { ch -> readAll(ch, ch.size()) }
         }
