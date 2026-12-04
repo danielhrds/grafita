@@ -255,6 +255,10 @@ SPECS: dict[str, Spec] = {
         0.0, -0.06, 0.06, "finish: Oklab b added to highlights (L 0.55 to 0.85 and above)"
     ),
     "finish_saturation": Spec(1.0, 0.0, 2.0, "finish: scale of Oklab chroma"),
+    "finish_contrast": Spec(
+        0.0, -4.0, 4.0, "finish: S-curve contrast on lightness; black, white and pivot stay"
+    ),
+    "finish_pivot": Spec(0.35, 0.05, 0.95, "finish: lightness the contrast curve turns around"),
     "finish_soften": Spec(0.0, 0.0, 1.0, "finish: share of fine detail taken away"),
     "finish_soften_radius": Spec(
         3.0, 0.5, 12.0, "finish: size of the detail softened, in pixels of a 4000 px side"
@@ -375,6 +379,8 @@ class RenderParams:
     finish_mid_darken: float = SPECS["finish_mid_darken"].default
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
     finish_saturation: float = SPECS["finish_saturation"].default
+    finish_contrast: float = SPECS["finish_contrast"].default
+    finish_pivot: float = SPECS["finish_pivot"].default
     finish_soften: float = SPECS["finish_soften"].default
     finish_soften_radius: float = SPECS["finish_soften_radius"].default
     display_white: float = SPECS["display_white"].default

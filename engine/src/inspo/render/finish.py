@@ -6,6 +6,13 @@ grain. All work in Oklab of the output space and are off at their defaults.
   shape is fitted to the tone transfer (quantile matched) between 18 pairs of the same scene
   rendered by a phone and by a film-look app: L 0.3 falls about 0.07, L 0.6 about 0.16, L 0.9
   about 0.04. Chroma (a, b) is kept, so darker colours read denser.
+- ``finish_contrast`` and ``finish_pivot``: an S curve on lightness that holds black, white and
+  the pivot where they are and changes everything else. Below the pivot p,
+  L' = p (L / p)^k; above it, L' = 1 - (1 - p) ((1 - L) / (1 - p))^k, with k = 2^(contrast / 2)
+  the slope at the pivot on both sides. Positive contrast steepens the mid tones and pushes the
+  ends apart; negative flattens them (shadows rise, highlights fall). Moving the pivot moves the
+  level the curve turns around: a high pivot darkens more of the frame as contrast rises.
+  Applied after ``finish_mid_darken``; chroma is kept.
 - ``finish_highlight_warmth``: adds this much Oklab b above L 0.55, fully from L 0.85.
 - ``finish_saturation``: scales Oklab (a, b).
 - ``finish_soften``: takes away this share of the detail finer than ``finish_soften_radius``
@@ -28,9 +35,19 @@ def mid_darken_shape(lum: np.ndarray) -> np.ndarray:
     return _MID_NORM * t**_MID_C * (1.0 - t) ** _MID_B
 
 
+def s_curve(lum: np.ndarray, contrast: float, pivot: float) -> np.ndarray:
+    k = np.float32(2.0 ** (contrast / 2.0))
+    p = np.float32(pivot)
+    t = np.clip(lum, 0.0, 1.0)
+    lo = p * (np.minimum(t, p) / p) ** k
+    hi = 1.0 - (1.0 - p) * ((1.0 - np.maximum(t, p)) / (1.0 - p)) ** k
+    return np.where(t < p, lo, hi).astype(np.float32)
+
+
 def finish_active(params) -> bool:
     return (
         params.finish_mid_darken > 0.0
+        or params.finish_contrast != 0.0
         or params.finish_highlight_warmth != 0.0
         or params.finish_saturation != 1.0
         or params.finish_soften > 0.0
@@ -54,6 +71,7 @@ def finish(img: np.ndarray, params) -> np.ndarray:
             out = img + np.float32(params.finish_soften) * (blur - img)
     if (
         params.finish_mid_darken > 0.0
+        or params.finish_contrast != 0.0
         or params.finish_highlight_warmth != 0.0
         or params.finish_saturation != 1.0
     ):
@@ -67,6 +85,8 @@ def finish(img: np.ndarray, params) -> np.ndarray:
             lab[..., 2] += np.float32(params.finish_highlight_warmth) * _smoothstep(0.55, 0.85, lum)
         if params.finish_mid_darken > 0.0:
             lab[..., 0] = lum - np.float32(params.finish_mid_darken) * mid_darken_shape(lum)
+        if params.finish_contrast != 0.0:
+            lab[..., 0] = s_curve(lab[..., 0], params.finish_contrast, params.finish_pivot)
         lin = oklab_to_linear(lab, params.output_space)
         out = srgb_oetf(np.clip(lin, 0.0, 1.0)).astype(np.float32)
     return np.clip(out, 0.0, 1.0)

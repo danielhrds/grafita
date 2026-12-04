@@ -131,6 +131,9 @@ towards a grey of L 0.5 at constant hue.
 Finish (`finish.py`), on the display-encoded output before grain, all in Oklab and off by
 default: `finish_mid_darken` lowers lightness most at L 0.59 and less towards black and white
 (L - d L^2.6 (1 - L)^1.8, scaled to peak at d), keeping a/b so darker colours read denser;
+`finish_contrast` is an S curve on lightness that holds black, white and `finish_pivot` in place
+(power curves on each side of the pivot, slope 2^(contrast / 2) at the pivot, negative values
+flatten; the default pivot 0.35 sits near the median lightness of day scenes);
 `finish_highlight_warmth` adds Oklab b from L 0.55, fully from L 0.85; `finish_saturation`
 scales a/b; `finish_soften` removes a share of the detail below `finish_soften_radius` (pixels
 of a 4000 px side). The curve shape was fitted to the quantile-matched tone transfer between 18
@@ -266,6 +269,8 @@ Defined with ranges and defaults in `src/inspo/render/params.py`; presets are TO
 | `highlight_compress_edge` | 0.5 | 0.05..3 | step (EV) treated as an edge rather than detail |
 | `finish_mid_darken` | 0 | 0..0.3 | Oklab L taken from the mid tones at the peak (L 0.59) |
 | `finish_highlight_warmth` | 0 | -0.06..0.06 | Oklab b added to highlights (L 0.55 to 0.85 and above) |
+| `finish_contrast` | 0 | -4..4 | S-curve contrast on lightness; black, white and pivot stay |
+| `finish_pivot` | 0.35 | 0.05..0.95 | Oklab L the contrast curve turns around |
 | `finish_saturation` | 1 | 0..2 | scale of Oklab chroma |
 | `finish_soften` | 0 | 0..1 | share of fine detail taken away |
 | `finish_soften_radius` | 3 | 0.5..12 | size of the softened detail, pixels of a 4000 px long side |

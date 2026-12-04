@@ -4,7 +4,7 @@ import numpy as np
 
 from inspo.color.spaces import linear_to_oklab, srgb_eotf, srgb_oetf
 from inspo.render.exposure import median_lightness, phone_exposure_ev
-from inspo.render.finish import finish, mid_darken_shape
+from inspo.render.finish import finish, mid_darken_shape, s_curve
 from inspo.render.params import SPECS, RenderParams
 
 
@@ -76,3 +76,37 @@ def test_phone_exposure_matches_preview_median():
 def test_follow_phone_is_off_by_default():
     assert RenderParams().auto_follow_phone == 0.0
     replace(RenderParams(), auto_follow_phone=1.0)
+
+
+def test_s_curve_holds_black_white_and_pivot():
+    lum = np.array([0.0, 0.35, 1.0], np.float32)
+    for c in (-3.0, -1.0, 1.0, 3.0):
+        np.testing.assert_allclose(s_curve(lum, c, 0.35), lum, atol=1e-6)
+    np.testing.assert_allclose(s_curve(np.array([0.6], np.float32), 2.0, 0.6), [0.6], atol=1e-6)
+
+
+def test_s_curve_is_monotonic_and_smooth_at_the_pivot():
+    lum = np.linspace(0.0, 1.0, 2001, dtype=np.float32)
+    for c in (-3.0, 2.36):
+        out = s_curve(lum, c, 0.35)
+        assert (np.diff(out) >= 0).all()
+        i = 700  # L 0.35
+        left, right = out[i] - out[i - 1], out[i + 1] - out[i]
+        assert abs(left - right) < 0.02 * max(left, right)
+
+
+def test_positive_contrast_spreads_mids_and_negative_fades():
+    lum = np.array([0.15, 0.6], np.float32)
+    up, down = s_curve(lum, 2.0, 0.35), s_curve(lum, -2.0, 0.35)
+    assert up[0] < 0.15 < down[0]
+    assert up[1] > 0.6 > down[1]
+
+
+def test_contrast_in_finish_keeps_pivot_grey_and_chroma():
+    img = np.concatenate([_grey(0.35), _grey(0.15), _grey(0.7)], axis=1)
+    out = finish(img, RenderParams(finish_contrast=2.0))
+    lab0, lab1 = _lab(img), _lab(out)
+    np.testing.assert_allclose(lab1[:, :8, 0], lab0[:, :8, 0], atol=2e-3)
+    assert lab1[:, 8:16, 0].mean() < lab0[:, 8:16, 0].mean() - 0.02
+    assert lab1[:, 16:, 0].mean() > lab0[:, 16:, 0].mean() + 0.02
+    np.testing.assert_allclose(lab1[..., 1:], lab0[..., 1:], atol=3e-3)
