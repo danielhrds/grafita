@@ -3,6 +3,7 @@
 //! `halation_tint` times that, blue none, divided by one plus the strength. The blur is three
 //! Gaussians of widths radius * sqrt(k), weights halving; wide ones run on a reduced copy.
 
+use crate::buf;
 use crate::image::Image;
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
@@ -22,15 +23,14 @@ pub fn kernel(radius_px: f64) -> Vec<(f32, f64)> {
 
 fn spread(rgb: &[f32], w: usize, h: usize, radius_px: f64) -> Vec<f32> {
     let f = ((radius_px / MIN_SIGMA).floor() as usize).max(1);
-    let reduced;
-    let (src, sw, sh) = if f == 1 {
-        (rgb, w, h)
+    let (reduced, sw, sh) = if f == 1 {
+        (None, w, h)
     } else {
         let (r, sw, sh) = reduce_ch(rgb, w, h, 3, f);
-        reduced = r;
-        (&reduced[..], sw, sh)
+        (Some(r), sw, sh)
     };
-    let mut field = vec![0.0f32; src.len()];
+    let src = reduced.as_deref().unwrap_or(rgb);
+    let mut field = buf::zeros(src.len());
     for (k, s) in kernel(radius_px) {
         let b = gaussian_blur(src, sw, 3, s / f as f64);
         for_chunks(&mut field, 3 * 4096, |start, part| {
@@ -38,19 +38,27 @@ fn spread(rgb: &[f32], w: usize, h: usize, radius_px: f64) -> Vec<f32> {
                 *o += k * v;
             }
         });
+        buf::give(b);
     }
     if f == 1 {
         return field;
     }
+    if let Some(r) = reduced {
+        buf::give(r);
+    }
     let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
-    resize_ch(Filter::Bilinear, &field, sw, sh, 3, w, h, bbox)
+    let out = resize_ch(Filter::Bilinear, &field, sw, sh, 3, w, h, bbox);
+    buf::give(field);
+    out
 }
 
 /// The blurred light the halo is made of, for `halation_radius` (a fraction of the long side).
 pub fn field(ws: &Image, radius: f32) -> Vec<f32> {
     let radius_px = radius as f64 * ws.width.max(ws.height) as f64;
     let pos = map_px::<3, 3, _>(&ws.data, |_, v| v.map(|x| x.max(0.0)));
-    spread(&pos, ws.width, ws.height, radius_px)
+    let field = spread(&pos, ws.width, ws.height, radius_px);
+    buf::give(pos);
+    field
 }
 
 /// Adds a `field` from [`field`] to `ws` with the strengths in `p`.
@@ -69,7 +77,10 @@ pub fn apply(ws: &Image, p: &Params) -> Image {
     if p.halation_amount <= 0.0 {
         return ws.clone();
     }
-    combine(ws, &field(ws, p.halation_radius), p)
+    let f = field(ws, p.halation_radius);
+    let out = combine(ws, &f, p);
+    buf::give(f);
+    out
 }
 
 #[cfg(test)]

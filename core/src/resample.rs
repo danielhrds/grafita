@@ -2,6 +2,7 @@
 //! box means with edges extended (float64 sums), a near-Gaussian as three box passes per axis,
 //! and Pillow's bilinear resize and block reduce for float images.
 
+use crate::buf;
 use crate::parallel::{for_chunks, for_parts};
 
 /// Mean over 2r + 1 samples of one row (`C` channels interleaved), edges extended. The float64
@@ -11,17 +12,36 @@ fn box_row<const C: usize>(src: &[f32], dst: &mut [f32], r: usize) {
     let w = src.len() / C;
     let norm = 1.0 / (2 * r + 1) as f64;
     let last = w - 1;
-    for c in 0..C {
-        let mut sum = 0.0f64;
-        for k in 0..=2 * r {
-            sum += src[k.saturating_sub(r).min(last) * C + c] as f64;
+    let px = |x: usize| -> [f64; C] {
+        let p: &[f32; C] = src[x * C..x * C + C].try_into().unwrap();
+        p.map(|v| v as f64)
+    };
+    let mut sum = [0.0f64; C];
+    for k in 0..=2 * r {
+        let v = px(k.saturating_sub(r).min(last));
+        for c in 0..C {
+            sum[c] += v[c];
         }
-        for x in 0..w {
-            dst[x * C + c] = (sum * norm) as f32;
-            let add = (x + r + 1).min(last);
-            let sub = x.saturating_sub(r);
-            sum += src[add * C + c] as f64 - src[sub * C + c] as f64;
+    }
+    let out = dst.as_chunks_mut::<C>().0;
+    // interior: no clamping
+    let lo = r.min(w);
+    let hi = w.saturating_sub(r + 1).max(lo);
+    let mut step = |x: usize, add: usize, sub: usize, sum: &mut [f64; C]| {
+        out[x] = sum.map(|s| (s * norm) as f32);
+        let (a, b) = (px(add), px(sub));
+        for c in 0..C {
+            sum[c] += a[c] - b[c];
         }
+    };
+    for x in 0..lo {
+        step(x, (x + r + 1).min(last), 0, &mut sum);
+    }
+    for x in lo..hi {
+        step(x, x + r + 1, x - r, &mut sum);
+    }
+    for x in hi..w {
+        step(x, (x + r + 1).min(last), x.saturating_sub(r), &mut sum);
     }
 }
 
@@ -63,7 +83,7 @@ fn box_x_into(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize, passe
 
 /// Mean over 2r + 1 samples along x, edges extended.
 pub fn box_x(src: &[f32], w: usize, ch: usize, r: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; src.len()];
+    let mut out = buf::take(src.len());
     box_x_into(src, &mut out, w, ch, r, 1);
     out
 }
@@ -92,9 +112,9 @@ fn box_y_into(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
         for (j, o) in part.chunks_mut(row).enumerate() {
             let y = (y0 + j) as isize;
             let (add, sub) = (line(y + r as isize + 1), line(y - r as isize));
-            for i in 0..row {
-                o[i] = (sum[i] * norm) as f32;
-                sum[i] += add[i] as f64 - sub[i] as f64;
+            for (((o, s), a), b) in o.iter_mut().zip(sum.iter_mut()).zip(add).zip(sub) {
+                *o = (*s * norm) as f32;
+                *s += *a as f64 - *b as f64;
             }
         }
     });
@@ -102,7 +122,7 @@ fn box_y_into(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
 
 /// Mean over 2r + 1 rows along y, edges extended.
 pub fn box_y(src: &[f32], w: usize, ch: usize, r: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; src.len()];
+    let mut out = buf::take(src.len());
     box_y_into(src, &mut out, w, ch, r);
     out
 }
@@ -116,12 +136,13 @@ pub fn box_radius(sigma: f64) -> usize {
 /// Three box passes per axis, y first, as the reference.
 pub fn gaussian_blur(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
     let r = box_radius(sigma);
-    let mut a = vec![0.0f32; src.len()];
-    let mut b = vec![0.0f32; src.len()];
+    let mut a = buf::take(src.len());
+    let mut b = buf::take(src.len());
     box_y_into(src, &mut a, w, ch, r);
     box_y_into(&a, &mut b, w, ch, r);
     box_y_into(&b, &mut a, w, ch, r);
     box_x_into(&a, &mut b, w, ch, r, 3);
+    buf::give(a);
     b
 }
 
@@ -237,7 +258,7 @@ pub fn resize_ch(
     let cx = coeffs(filter, w, x0, x1, out_w);
     let cy = coeffs(filter, h, y0, y1, out_h);
     let (row_in, row_out) = (w * ch, out_w * ch);
-    let mut tmp = vec![0.0f32; row_out * h];
+    let mut tmp = buf::take(row_out * h);
     for_chunks(&mut tmp, row_out, |start, dst| {
         let y = start / row_out;
         let line = &src[y * row_in..(y + 1) * row_in];
@@ -252,7 +273,7 @@ pub fn resize_ch(
             }
         }
     });
-    let mut out = vec![0.0f32; row_out * out_h];
+    let mut out = buf::take(row_out * out_h);
     for_parts(&mut out, row_out, |start, part| {
         let mut acc = vec![0.0f64; row_out];
         for (j, dst) in part.chunks_mut(row_out).enumerate() {
@@ -269,6 +290,7 @@ pub fn resize_ch(
             }
         }
     });
+    buf::give(tmp);
     out
 }
 
@@ -281,7 +303,7 @@ pub fn reduce(src: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, usize, us
 /// [`reduce`] of each channel of an interleaved buffer of `ch` channels.
 pub fn reduce_ch(src: &[f32], w: usize, h: usize, ch: usize, f: usize) -> (Vec<f32>, usize, usize) {
     let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
-    let mut out = vec![0.0f32; ow * oh * ch];
+    let mut out = buf::take(ow * oh * ch);
     for_chunks(&mut out, ow * ch, |start, dst| {
         let oy = start / (ow * ch);
         let (ya, yb) = (oy * f, ((oy + 1) * f).min(h));
@@ -319,6 +341,28 @@ mod tests {
         let b = box_x(&src, w, 1, 1);
         assert!((b[w + 4] - (src[w + 3] + src[w + 4] + src[w + 5]) / 3.0).abs() < 1e-6);
         assert!((b[0] - (2.0 * src[0] + src[1]) / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn box_x_matches_a_direct_mean_at_every_radius() {
+        let w = 23;
+        let src: Vec<f32> = (0..w * 4 * 3).map(|i| ((i * 37) % 11) as f32).collect();
+        for r in [1, 2, 5, 11, 22, 40] {
+            let got = box_x(&src, w, 3, r);
+            for y in 0..4 {
+                for x in 0..w {
+                    for c in 0..3 {
+                        let s: f64 = (x as isize - r as isize..=x as isize + r as isize)
+                            .map(|k| {
+                                src[(y * w + k.clamp(0, w as isize - 1) as usize) * 3 + c] as f64
+                            })
+                            .sum();
+                        let want = (s / (2 * r + 1) as f64) as f32;
+                        assert_eq!(got[(y * w + x) * 3 + c], want, "r {r} x {x}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

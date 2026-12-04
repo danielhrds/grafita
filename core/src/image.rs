@@ -1,5 +1,7 @@
+use crate::buf;
+
 /// Interleaved RGB f32 frame, row-major.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Image {
     pub width: usize,
     pub height: usize,
@@ -11,7 +13,7 @@ impl Image {
         Self {
             width,
             height,
-            data: vec![0.0; width * height * 3],
+            data: buf::zeros(width * height * 3),
         }
     }
 
@@ -28,7 +30,32 @@ impl Image {
         }
     }
 
+    /// A frame whose values are unspecified, for outputs written in full.
+    pub fn uninit(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            data: buf::take(width * height * 3),
+        }
+    }
+
     pub fn pixels(&self) -> usize {
         self.width * self.height
+    }
+}
+
+impl Clone for Image {
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            data: buf::copy(&self.data),
+        }
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        buf::give(std::mem::take(&mut self.data));
     }
 }

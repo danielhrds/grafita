@@ -1,10 +1,162 @@
+//! Work split between threads. A pool of worker threads lives for the whole process (one per
+//! core, the calling thread included), so the many short passes of a render do not each pay
+//! for starting threads; jobs too small to be worth splitting run on the calling thread.
+
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
+
+/// Elements below which a pass runs on the calling thread.
+const MIN_PART: usize = 16 * 1024;
 
 /// Number of worker threads: all available cores.
 pub fn threads() -> usize {
-    thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    })
+}
+
+type Task = *const (dyn Fn(usize) + Sync);
+
+struct Job {
+    task: Task,
+    n: usize,
+    next: usize,
+    left: usize,
+    panicked: bool,
+}
+
+struct Pool {
+    job: Mutex<Option<Job>>,
+    work: Condvar,
+    done: Condvar,
+    submit: Mutex<()>,
+}
+
+// SAFETY: the task pointer is only used while `run` waits for the job to finish.
+unsafe impl Send for Job {}
+
+thread_local! {
+    static IN_POOL: Cell<bool> = const { Cell::new(false) };
+}
+
+fn pool() -> &'static Pool {
+    static POOL: OnceLock<&'static Pool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let p: &'static Pool = Box::leak(Box::new(Pool {
+            job: Mutex::new(None),
+            work: Condvar::new(),
+            done: Condvar::new(),
+            submit: Mutex::new(()),
+        }));
+        for _ in 1..threads() {
+            thread::spawn(move || {
+                IN_POOL.set(true);
+                loop {
+                    work(p, false);
+                }
+            });
+        }
+        p
+    })
+}
+
+/// Takes tasks of the current job until none is left. Workers then wait for the next job;
+/// the caller (`caller`) returns once the job is finished.
+fn work(p: &Pool, caller: bool) {
+    let mut g = p.job.lock().unwrap();
+    loop {
+        let task = g.as_mut().and_then(|j| {
+            (j.next < j.n).then(|| {
+                j.next += 1;
+                (j.next - 1, j.task)
+            })
+        });
+        if let Some((i, task)) = task {
+            drop(g);
+            // SAFETY: `run` keeps the closure alive until `left` reaches zero.
+            let ok = catch_unwind(AssertUnwindSafe(|| unsafe { (*task)(i) })).is_ok();
+            g = p.job.lock().unwrap();
+            let j = g.as_mut().unwrap();
+            j.panicked |= !ok;
+            j.left -= 1;
+            if j.left == 0 {
+                p.done.notify_all();
+            }
+        } else if caller {
+            while g.as_ref().is_some_and(|j| j.left > 0) {
+                g = p.done.wait(g).unwrap();
+            }
+            return;
+        } else {
+            g = p.work.wait(g).unwrap();
+        }
+    }
+}
+
+/// Runs `f(0) .. f(n - 1)` on the pool and returns when all have finished.
+pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
+    if n <= 1 || threads() == 1 || IN_POOL.get() {
+        (0..n).for_each(f);
+        return;
+    }
+    let p = pool();
+    let _one_job_at_a_time = p.submit.lock().unwrap();
+    // SAFETY: only the lifetime is erased; the job is removed before this function returns.
+    let task: Task = unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), Task>(f) };
+    *p.job.lock().unwrap() = Some(Job {
+        task,
+        n,
+        next: 0,
+        left: n,
+        panicked: false,
+    });
+    p.work.notify_all();
+    IN_POOL.set(true);
+    work(p, true);
+    IN_POOL.set(false);
+    let job = p.job.lock().unwrap().take().unwrap();
+    if job.panicked {
+        panic!("a parallel task panicked");
+    }
+}
+
+struct SendPtr<T>(*mut T);
+unsafe impl<T: Send> Send for SendPtr<T> {}
+unsafe impl<T: Send> Sync for SendPtr<T> {}
+
+impl<T> SendPtr<T> {
+    fn get(&self) -> *mut T {
+        self.0
+    }
+}
+
+/// Splits `out` into `parts` runs of whole `chunk`-element pieces and calls `f` once per run.
+fn split<T: Send, F>(out: &mut [T], chunk: usize, parts: usize, f: F)
+where
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    let len = out.len();
+    let per = len.div_ceil(chunk).div_ceil(parts.max(1)) * chunk;
+    if per == 0 {
+        return;
+    }
+    let base = SendPtr(out.as_mut_ptr());
+    run(len.div_ceil(per), &|k| {
+        let start = k * per;
+        let end = (start + per).min(len);
+        // SAFETY: the runs [start, end) are disjoint and inside `out`, borrowed for this call.
+        let part = unsafe { std::slice::from_raw_parts_mut(base.get().add(start), end - start) };
+        f(start, part);
+    });
+}
+
+fn parts_for(len: usize, per_thread: usize) -> usize {
+    (threads() * per_thread).min(len / MIN_PART).max(1)
 }
 
 /// Runs `f` on disjoint chunks of `out`, each `chunk` elements long (the last may be shorter),
@@ -13,21 +165,20 @@ pub fn for_chunks<T: Send, F>(out: &mut [T], chunk: usize, f: F)
 where
     F: Fn(usize, &mut [T]) + Sync,
 {
-    let n = threads();
-    let per = out.len().div_ceil(chunk).div_ceil(n) * chunk;
-    if per == 0 {
-        return;
-    }
-    thread::scope(|s| {
-        for (k, part) in out.chunks_mut(per).enumerate() {
-            let f = &f;
-            s.spawn(move || {
-                for (j, c) in part.chunks_mut(chunk).enumerate() {
-                    f(k * per + j * chunk, c);
-                }
-            });
+    split(out, chunk, parts_for(out.len(), 4), |start, part| {
+        for (j, c) in part.chunks_mut(chunk).enumerate() {
+            f(start + j * chunk, c);
         }
     });
+}
+
+/// Splits `out` into about one part per thread, each a whole number of `chunk`-element pieces,
+/// and runs `f` once per part with the index of its first element.
+pub fn for_parts<T: Send, F>(out: &mut [T], chunk: usize, f: F)
+where
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    split(out, chunk, parts_for(out.len(), 1), f);
 }
 
 /// Maps every pixel of `src` (`I` channels) to `O` channels in parallel; `f` gets the pixel index.
@@ -36,7 +187,7 @@ where
     F: Fn(usize, [f32; I]) -> [f32; O] + Sync,
 {
     let n = src.len() / I;
-    let mut out = vec![0.0f32; n * O];
+    let mut out = crate::buf::take(n * O);
     for_chunks(&mut out, O * 4096, |start, dst| {
         let first = start / O;
         let s = &src[first * I..];
@@ -66,21 +217,20 @@ where
     });
 }
 
-/// Splits `out` into one part per thread, each a whole number of `chunk`-element pieces, and
-/// runs `f` once per part with the index of its first element.
-pub fn for_parts<T: Send, F>(out: &mut [T], chunk: usize, f: F)
-where
-    F: Fn(usize, &mut [T]) + Sync,
-{
-    let n = threads();
-    let per = out.len().div_ceil(chunk).div_ceil(n) * chunk;
-    if per == 0 {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_cover_everything_once_and_nesting_works() {
+        let mut v = vec![0u32; 1_000_003];
+        for_chunks(&mut v, 1000, |start, c| {
+            for (j, x) in c.iter_mut().enumerate() {
+                let mut inner = vec![0u32; 4];
+                for_chunks(&mut inner, 1, |_, y| y[0] = 1);
+                *x += (start + j) as u32 + inner.iter().sum::<u32>() - 4;
+            }
+        });
+        assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32));
     }
-    thread::scope(|s| {
-        for (k, part) in out.chunks_mut(per).enumerate() {
-            let f = &f;
-            s.spawn(move || f(k * per, part));
-        }
-    });
 }

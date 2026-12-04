@@ -204,6 +204,9 @@ impl Preview {
         for step in (0..STEPS.len()).filter(|&s| ran[s]) {
             match step {
                 0 => {
+                    if let Some(f) = self.halation_field.take() {
+                        crate::buf::give(f);
+                    }
                     self.halation_field = (p.halation_amount > 0.0)
                         .then(|| halation::field(&self.ws, p.halation_radius));
                 }
@@ -237,6 +240,9 @@ impl Preview {
                     });
                 }
                 5 => {
+                    if let Some(Some(b)) = self.soften.take() {
+                        crate::buf::give(b);
+                    }
                     self.soften = Some(finish::soften_blur(self.lights.as_ref().unwrap(), p));
                 }
                 6 => {

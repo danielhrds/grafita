@@ -85,7 +85,7 @@ pub fn seed(img: &Image) -> u64 {
 /// Standard normal noise (h, w); rows get their own streams, so the result does not depend on
 /// how the work is split between threads.
 fn noise(seed: u64, w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
+    let mut out = crate::buf::take(w * h);
     for_chunks(&mut out, w, |start, row| {
         let mut rng = Rng::new(seed ^ ((start / w) as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
         for pair in row.chunks_mut(2) {
@@ -128,7 +128,10 @@ pub fn field(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
     let (fine, kf) = layer(splitmix(&mut s), w, h, scale);
     let (coarse, kc) = layer(splitmix(&mut s), w, h, 2.0 * scale);
     let (a, b) = ((1.0 - COARSE_SHARE).sqrt() * kf, COARSE_SHARE.sqrt() * kc);
-    map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]])
+    let out = map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]]);
+    crate::buf::give(fine);
+    crate::buf::give(coarse);
+    out
 }
 
 fn std_dev(v: &[f32]) -> f64 {
@@ -172,6 +175,15 @@ pub fn response(level: f64, shadows: f64, highlights: f64) -> f64 {
 pub struct Fields {
     mono: Vec<f32>,
     colour: Vec<Vec<f32>>,
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        crate::buf::give(std::mem::take(&mut self.mono));
+        for c in self.colour.drain(..) {
+            crate::buf::give(c);
+        }
+    }
 }
 
 /// Fields of a `w` x `h` frame for `grain_size` and `grain_colour`, drawn from `seed`.

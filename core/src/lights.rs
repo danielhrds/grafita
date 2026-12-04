@@ -159,7 +159,8 @@ impl Analysis {
         let mut src = map_px::<3, 3, _>(&ws.data, |_, v| scene_oklab(v));
         let sigma = SMOOTH * width.max(height) as f64;
         if sigma >= 0.5 {
-            src = gaussian_blur(&src, width, 3, sigma);
+            let b = gaussian_blur(&src, width, 3, sigma);
+            crate::buf::give(std::mem::replace(&mut src, b));
         }
         let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
         let any = w.iter().any(|&v| v != 0.0);
@@ -176,6 +177,13 @@ impl Analysis {
     fn area(&self) -> &[f32] {
         self.area
             .get_or_init(|| area_hue(&self.src, &self.w, self.width, self.height))
+    }
+}
+
+impl Drop for Analysis {
+    fn drop(&mut self) {
+        crate::buf::give(std::mem::take(&mut self.src));
+        crate::buf::give(std::mem::take(&mut self.w));
     }
 }
 

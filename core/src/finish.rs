@@ -2,6 +2,8 @@
 //! engine's `render/finish.py`): soften, saturation, highlight warmth, mid-tone darkening and
 //! an S curve on lightness around a pivot.
 
+use std::sync::LazyLock;
+
 use crate::color::{Curve, eotf, linear_to_oklab, oetf, oklab_to_linear, smoothstep};
 use crate::image::Image;
 use crate::parallel::update_px;
@@ -11,6 +13,12 @@ use crate::resample::gaussian_blur;
 const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
 const MID_B: f32 = 1.8;
+
+/// Mid-tone darkening shape over lightness, peaking at 1.
+static MID_SHAPE: LazyLock<Curve> = LazyLock::new(|| {
+    let norm = mid_norm() as f64;
+    Curve::new(|t| norm * t.powf(MID_C as f64) * (1.0 - t).powf(MID_B as f64))
+});
 
 fn mid_norm() -> f32 {
     let peak = MID_C as f64 / (MID_C as f64 + MID_B as f64);
@@ -46,7 +54,12 @@ pub fn apply(img: &Image, p: &Params) -> Image {
     if !active(p) {
         return img.clone();
     }
-    apply_with(img, soften_blur(img, p).as_deref(), p)
+    let blur = soften_blur(img, p);
+    let out = apply_with(img, blur.as_deref(), p);
+    if let Some(b) = blur {
+        crate::buf::give(b);
+    }
+    out
 }
 
 /// [`apply`] with the soften blur already computed.
@@ -69,9 +82,7 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
         || p.finish_saturation != 1.0;
     if tone {
         let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
-        let norm = mid_norm() as f64;
-        let mid = (p.finish_mid_darken > 0.0)
-            .then(|| Curve::new(|t| norm * t.powf(MID_C as f64) * (1.0 - t).powf(MID_B as f64)));
+        let mid = (p.finish_mid_darken > 0.0).then(|| &*MID_SHAPE);
         update_px::<3, _>(&mut out.data, |_, px| {
             let mut lab = linear_to_oklab(px.map(eotf));
             let l = lab[0];

@@ -3,9 +3,12 @@
 //! detail, only the base is compressed above a threshold, and clipped near-white pixels in
 //! compressed regions are moved towards neutral.
 
+use crate::buf;
 use crate::color::{ACESCG_Y, SCENE_GREY, dot, smoothstep};
 use crate::image::Image;
-use crate::parallel::{map_px, threads, update_px};
+use std::sync::Mutex;
+
+use crate::parallel::{map_px, run, threads, update_px};
 use crate::params::Params;
 use crate::resample::{Filter, box_2d, resize, resize_ch};
 
@@ -45,29 +48,28 @@ pub fn compression_ev(base: f32, p: &Params) -> f32 {
 /// Largest value of each channel over the frame.
 fn channel_max(rgb: &[f32]) -> [f32; 3] {
     let n = threads();
-    let per = (rgb.len() / 3).div_ceil(n) * 3;
-    std::thread::scope(|s| {
-        let parts: Vec<_> = rgb
-            .chunks(per.max(3))
-            .map(|part| {
-                s.spawn(move || {
-                    let mut m = [f32::NEG_INFINITY; 3];
-                    for v in part.as_chunks::<3>().0 {
-                        for c in 0..3 {
-                            m[c] = m[c].max(v[c]);
-                        }
-                    }
-                    m
-                })
-            })
-            .collect();
-        parts
-            .into_iter()
-            .map(|t| t.join().unwrap())
-            .fold([f32::NEG_INFINITY; 3], |a, b| {
-                [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
-            })
-    })
+    let per = (rgb.len() / 3).div_ceil(n).max(1) * 3;
+    let parts: Vec<Mutex<[f32; 3]>> = (0..rgb.len().div_ceil(per))
+        .map(|_| Mutex::new([f32::NEG_INFINITY; 3]))
+        .collect();
+    run(parts.len(), &|k| {
+        let mut m = [f32::NEG_INFINITY; 3];
+        for v in rgb[k * per..((k + 1) * per).min(rgb.len())]
+            .as_chunks::<3>()
+            .0
+        {
+            for c in 0..3 {
+                m[c] = m[c].max(v[c]);
+            }
+        }
+        *parts[k].lock().unwrap() = m;
+    });
+    parts
+        .iter()
+        .map(|m| *m.lock().unwrap())
+        .fold([f32::NEG_INFINITY; 3], |a, b| {
+            [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
+        })
 }
 
 #[inline(always)]
@@ -106,6 +108,9 @@ pub fn compress(ws: &Image, p: &Params) -> Image {
         let gain = delta.exp2();
         *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
     });
+    buf::give(base);
+    buf::give(log_y);
+    buf::give(y);
     out
 }
 

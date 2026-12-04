@@ -116,7 +116,7 @@ impl Lut3D {
     }
 
     pub fn apply(&self, img: &Image) -> Image {
-        let mut out = Image::new(img.width, img.height);
+        let mut out = Image::uninit(img.width, img.height);
         let row = img.width * 3;
         for_chunks(&mut out.data, row, |start, dst| {
             let src = &img.data[start..start + dst.len()];
