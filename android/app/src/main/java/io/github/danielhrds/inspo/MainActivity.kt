@@ -1,0 +1,222 @@
+package io.github.danielhrds.inspo
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
+
+/** Long side of the preview, in pixels. */
+const val PREVIEW_LONG_SIDE = 1920
+
+class Control(val key: String, val label: String, val min: Float, val max: Float)
+
+val CONTROLS = listOf(
+    Control("exposure_ev", "Exposição", -3f, 3f),
+    Control("wb_temperature", "Temperatura", -1f, 1f),
+    Control("wb_tint", "Tom", -1f, 1f),
+    Control("halation_amount", "Halation", 0f, 0.5f),
+    Control("light_chroma", "Cor das luzes", 0f, 2.5f),
+    Control("finish_saturation", "Saturação", 0f, 1.5f),
+    Control("finish_mid_darken", "Meios-tons", 0f, 0.5f),
+    Control("finish_soften", "Suavidade", 0f, 1f),
+    Control("grain_amount", "Grão", 0f, 0.05f),
+)
+
+class MainActivity : ComponentActivity() {
+    private lateinit var engine: Engine
+    private val incoming = mutableStateOf<Uri?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        engine = Engine(applicationContext)
+        incoming.value = sharedUri(intent)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) { Editor(engine, incoming.value) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedUri(intent)?.let { incoming.value = it }
+    }
+
+    /** A DNG opened from another app (Open with, Share). */
+    private fun sharedUri(intent: Intent?): Uri? = when (intent?.action) {
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else -> null
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) engine.close()
+        super.onDestroy()
+    }
+}
+
+private fun displayName(activity: android.content.Context, uri: Uri): String =
+    activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        ?.substringBeforeLast('.') ?: "photo"
+
+@Composable
+fun Editor(engine: Engine, incoming: Uri?) {
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var status by remember {
+        mutableStateOf("Abra um DNG do Expert RAW. Tabela e look em ${engine.filesDir.path}")
+    }
+    var info by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf(0) }
+    var name by remember { mutableStateOf("photo") }
+    val look = remember { mutableStateMapOf<String, Float>() }
+    val values = remember { mutableStateMapOf<String, Float>() }
+
+    fun open(uri: Uri) {
+        busy = true
+        status = "Abrindo..."
+        scope.launch {
+            try {
+                val t = System.nanoTime()
+                val o = engine.open(uri, PREVIEW_LONG_SIDE)
+                name = displayName(context, uri)
+                info = o.info
+                look.clear()
+                look.putAll(engine.lookValues(CONTROLS.map { it.key }))
+                values.clear()
+                values.putAll(look)
+                status = "Aberto em %.2f s".format((System.nanoTime() - t) / 1e9)
+                opened++
+            } catch (e: Exception) {
+                status = "Erro: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) open(uri)
+    }
+    LaunchedEffect(incoming) { incoming?.let { open(it) } }
+    LaunchedEffect(status) { Log.i("inspo", status) }
+    LaunchedEffect(info) { if (info.isNotEmpty()) Log.i("inspo", info) }
+
+    // Re-render whenever a slider moves; only the latest values are rendered.
+    LaunchedEffect(opened) {
+        if (opened == 0) return@LaunchedEffect
+        snapshotFlow { values.toMap() }.conflate().collect { p ->
+            try {
+                val (bmp, ms) = engine.render(p)
+                bitmap = bmp
+                status = "Prévia %.0f ms".format(ms)
+            } catch (e: Exception) {
+                status = "Erro: ${e.message}"
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { picker.launch(arrayOf("image/x-adobe-dng", "image/*", "*/*")) },
+                enabled = !busy) { Text("Abrir DNG") }
+            Button(
+                onClick = {
+                    busy = true
+                    status = "Exportando..."
+                    scope.launch {
+                        try {
+                            val (file, s) = engine.export(values.toMap(), "$name-inspo")
+                            status = "Salvo em Pictures/inspo/$file (%.1f s)".format(s)
+                        } catch (e: Exception) {
+                            status = "Erro: ${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy && opened > 0,
+            ) { Text("Exportar") }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            bitmap?.let {
+                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+        }
+        Text(status, color = Color.White, fontSize = 13.sp)
+        if (info.isNotEmpty()) Text(info, color = Color.Gray, fontSize = 11.sp)
+        Column(Modifier.height(260.dp).verticalScroll(rememberScrollState())) {
+            for (c in CONTROLS) {
+                val v = values[c.key] ?: continue
+                if (v.isNaN()) continue
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // tapping the label goes back to the look's value
+                    Text(
+                        c.label, color = Color.White, fontSize = 13.sp,
+                        modifier = Modifier.width(110.dp).clickable { look[c.key]?.let { values[c.key] = it } },
+                    )
+                    Slider(
+                        value = v.coerceIn(c.min, c.max),
+                        onValueChange = { values[c.key] = it },
+                        valueRange = c.min..c.max,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("%.2f".format(v), color = Color.Gray, fontSize = 12.sp,
+                        textAlign = TextAlign.End, modifier = Modifier.width(48.dp))
+                }
+            }
+        }
+    }
+}

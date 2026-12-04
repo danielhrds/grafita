@@ -1,0 +1,21 @@
+[package]
+name = "inspo-android"
+version = "0.1.0"
+edition = "2024"
+description = "JNI bridge between the Android app and inspo-core"
+publish = false
+
+[lib]
+name = "inspo"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+inspo-core = { path = "../../core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# unwinding lets a failure inside the core come back to the app as an error message
+panic = "unwind"

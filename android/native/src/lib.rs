@@ -1,0 +1,318 @@
+//! JNI entry points for `io.github.danielhrds.inspo.Native`. Data crosses the boundary only
+//! through direct ByteBuffers (file contents, parameter text, RGBA pixels) and primitive values,
+//! so the bridge needs just two JNI functions and no binding crate. Every entry point is called
+//! by the JVM with a valid JNIEnv; handles come from `open` and stay valid until `close`.
+#![allow(clippy::missing_safety_doc)]
+
+use std::{
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Mutex,
+    time::Instant,
+};
+
+use inspo_core::{
+    dng::{self, Metadata},
+    image::Image,
+    lut::Lut3D,
+    params::Params,
+    pipeline::{self, Preview},
+    scene,
+};
+
+type Env = *mut *const *const c_void;
+type Obj = *mut c_void;
+
+/// Positions in the JNI function table (jni.h, JNINativeInterface).
+const GET_DIRECT_BUFFER_ADDRESS: usize = 230;
+const GET_DIRECT_BUFFER_CAPACITY: usize = 231;
+
+/// The bytes of a direct ByteBuffer.
+unsafe fn direct<'a>(env: Env, buf: Obj) -> Result<&'a mut [u8], String> {
+    unsafe {
+        let table = *env;
+        let address: extern "system" fn(Env, Obj) -> *mut u8 =
+            std::mem::transmute(*table.add(GET_DIRECT_BUFFER_ADDRESS));
+        let capacity: extern "system" fn(Env, Obj) -> i64 =
+            std::mem::transmute(*table.add(GET_DIRECT_BUFFER_CAPACITY));
+        let (p, n) = (address(env, buf), capacity(env, buf));
+        if p.is_null() || n < 0 {
+            return Err("not a direct buffer".into());
+        }
+        Ok(std::slice::from_raw_parts_mut(p, n as usize))
+    }
+}
+
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+/// Runs `f`, turning errors and panics into `fail` plus a message for `lastError`.
+fn guard<T>(fail: T, f: impl FnOnce() -> Result<T, String>) -> T {
+    let r = catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|e| {
+        Err(e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "internal error".into()))
+    });
+    r.unwrap_or_else(|e| {
+        *LAST_ERROR.lock().unwrap() = e;
+        fail
+    })
+}
+
+fn text(b: &[u8], len: i32) -> Result<&str, String> {
+    std::str::from_utf8(&b[..(len.max(0) as usize).min(b.len())]).map_err(|e| e.to_string())
+}
+
+/// Scene parameters: a change re-colours the reduced frame before the film steps.
+fn scene_key(p: &Params) -> [f32; 6] {
+    [
+        p.exposure_ev,
+        p.wb_adaptation,
+        p.wb_temperature,
+        p.wb_tint,
+        p.wb_fixed_kelvin,
+        p.wb_fixed_duv,
+    ]
+}
+
+struct Session {
+    md: Metadata,
+    /// normalized camera RGB, full resolution and reduced for the preview
+    lin: Image,
+    lin_small: Image,
+    auto_ev: f64,
+    look: Params,
+    lut: Lut3D,
+    preview: Preview,
+    scene_key: [f32; 6],
+    /// upright size of the full image
+    full: (usize, usize),
+    info: String,
+}
+
+fn params(s: &Session, overrides: &str) -> Result<Params, String> {
+    let mut p = s.look.clone();
+    p.apply(overrides).map_err(|e| e.to_string())?;
+    Ok(p)
+}
+
+fn scene_frame(md: &Metadata, auto_ev: f64, lin: &Image, p: &Params) -> Image {
+    let (m, _, _) = scene::scene_matrix(md, p, auto_ev);
+    scene::apply_matrix_oriented(lin, &m, md.orientation)
+}
+
+fn to_rgba(img: &Image, out: &mut [u8]) -> Result<(), String> {
+    let n = img.width * img.height;
+    if out.len() < n * 4 {
+        return Err(format!(
+            "output buffer holds {} bytes, needs {}",
+            out.len(),
+            n * 4
+        ));
+    }
+    inspo_core::parallel::for_chunks(&mut out[..n * 4], img.width * 4, |start, o: &mut [u8]| {
+        let src = &img.data[start / 4 * 3..];
+        for (px, s) in o
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<3>().0)
+        {
+            for c in 0..3 {
+                px[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            px[3] = 255;
+        }
+    });
+    Ok(())
+}
+
+fn session<'a>(h: i64) -> Result<&'a mut Session, String> {
+    if h == 0 {
+        return Err("no photo open".into());
+    }
+    Ok(unsafe { &mut *(h as *mut Session) })
+}
+
+/// Opens a DNG: decodes it, repairs hot pixels, measures the automatic exposure and prepares
+/// the preview. Returns a handle, or 0 on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
+    env: Env,
+    _: Obj,
+    dng_buf: Obj,
+    dng_len: i32,
+    lut_buf: Obj,
+    lut_len: i32,
+    look_buf: Obj,
+    look_len: i32,
+    long_side: i32,
+) -> i64 {
+    guard(0, || {
+        let (dng_bytes, lut_bytes, look_bytes) = unsafe {
+            (
+                direct(env, dng_buf)?,
+                direct(env, lut_buf)?,
+                direct(env, look_buf)?,
+            )
+        };
+        let look = Params::parse(text(look_bytes, look_len)?).map_err(|e| e.to_string())?;
+        let lut = Lut3D::from_bytes(&lut_bytes[..(lut_len.max(0) as usize).min(lut_bytes.len())])
+            .map_err(|e| format!("film table: {e}"))?;
+        let t = Instant::now();
+        let raw = dng::read(&dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())])
+            .map_err(|e| format!("DNG: {e}"))?;
+        let t_decode = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let (lin, hot) = scene::camera_linear(&raw, &look);
+        let auto_ev = scene::auto_ev(&lin, &raw.md, &look);
+        let lin_small = pipeline::downscale(&lin, long_side.max(64) as usize);
+        let md = raw.md.clone();
+        drop(raw);
+        let frame = scene_frame(&md, auto_ev, &lin_small, &look);
+        let preview = Preview::from_frame(frame, lin.width.max(lin.height), lut.clone());
+        let full = if (5..=8).contains(&md.orientation) {
+            (lin.height, lin.width)
+        } else {
+            (lin.width, lin.height)
+        };
+        let info = format!(
+            "{} x {}  {:.0} K  auto {:+.2} EV  hot pixels {hot}  decode {:.2} s  prepare {:.2} s",
+            full.0,
+            full.1,
+            scene::camera_to_xyz(&md).cct,
+            auto_ev,
+            t_decode,
+            t.elapsed().as_secs_f64()
+        );
+        let s = Session {
+            scene_key: scene_key(&look),
+            md,
+            lin,
+            lin_small,
+            auto_ev,
+            look,
+            lut,
+            preview,
+            full,
+            info,
+        };
+        Ok(Box::into_raw(Box::new(s)) as i64)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_close(_: Env, _: Obj, h: i64) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut Session) });
+    }
+}
+
+/// Width (`which` 0) or height (1) of the preview, or of the full image (2, 3), upright.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_size(
+    _: Env,
+    _: Obj,
+    h: i64,
+    which: i32,
+) -> i32 {
+    guard(0, || {
+        let s = session(h)?;
+        let f = s.preview.frame();
+        Ok(match which {
+            0 => f.width,
+            1 => f.height,
+            2 => s.full.0,
+            _ => s.full.1,
+        } as i32)
+    })
+}
+
+/// Renders the preview with the look plus `key = value` overrides into RGBA pixels. Returns
+/// the time taken in microseconds, or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
+    env: Env,
+    _: Obj,
+    h: i64,
+    params_buf: Obj,
+    params_len: i32,
+    out_buf: Obj,
+) -> i64 {
+    guard(-1, || {
+        let t = Instant::now();
+        let s = session(h)?;
+        let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
+        let p = params(s, text(pb, params_len)?)?;
+        if scene_key(&p) != s.scene_key {
+            let frame = scene_frame(&s.md, s.auto_ev, &s.lin_small, &p);
+            s.preview.set_frame(frame);
+            s.scene_key = scene_key(&p);
+        }
+        let img = s.preview.render(&p).0;
+        to_rgba(img, out)?;
+        Ok(t.elapsed().as_micros() as i64)
+    })
+}
+
+/// Renders the full-resolution image into RGBA pixels. Returns microseconds, or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
+    env: Env,
+    _: Obj,
+    h: i64,
+    params_buf: Obj,
+    params_len: i32,
+    out_buf: Obj,
+) -> i64 {
+    guard(-1, || {
+        let t = Instant::now();
+        let s = session(h)?;
+        let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
+        let p = params(s, text(pb, params_len)?)?;
+        let ws = scene_frame(&s.md, s.auto_ev, &s.lin, &p);
+        let img = pipeline::render(&ws, &p, &s.lut);
+        drop(ws);
+        to_rgba(&img, out)?;
+        Ok(t.elapsed().as_micros() as i64)
+    })
+}
+
+/// Writes UTF-8 text into `out` and returns its length: the photo summary (`what` 0) or the
+/// last error message (1).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
+    env: Env,
+    _: Obj,
+    h: i64,
+    what: i32,
+    out_buf: Obj,
+) -> i32 {
+    guard(0, || {
+        let out = unsafe { direct(env, out_buf)? };
+        let t = if what == 0 {
+            session(h)?.info.clone()
+        } else {
+            LAST_ERROR.lock().unwrap().clone()
+        };
+        let n = t.len().min(out.len());
+        out[..n].copy_from_slice(&t.as_bytes()[..n]);
+        Ok(n as i32)
+    })
+}
+
+/// The look's value of a parameter named in `key_buf`, or NaN when unknown.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_get(
+    env: Env,
+    _: Obj,
+    h: i64,
+    key_buf: Obj,
+    key_len: i32,
+) -> f32 {
+    guard(f32::NAN, || {
+        let kb = unsafe { direct(env, key_buf)? };
+        Ok(session(h)?.look.get(text(kb, key_len)?).unwrap_or(f32::NAN))
+    })
+}
