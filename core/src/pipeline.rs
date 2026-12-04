@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::params::Params;
+use crate::parallel::for_chunks;
 use crate::resample::{Filter, resize_ch};
 use crate::{finish, grain, halation, highlights, lights};
 
@@ -62,6 +63,10 @@ pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
 /// The frame reduced so its long side is at most `long_side`, with Pillow's antialiased bilinear
 /// filter. Sizes in the render parameters are fractions of the long side, so a reduced frame
 /// renders as a reduced copy of the full render.
+///
+/// The mean is taken over square roots of the values (sign kept), not over linear light: the
+/// render curves are closer to a power than to a line, so a reduced frame averaged this way
+/// renders much closer to the full render reduced afterwards, mostly on bright edges.
 pub fn downscale(img: &Image, long_side: usize) -> Image {
     let long = img.width.max(img.height);
     if long <= long_side {
@@ -72,9 +77,14 @@ pub fn downscale(img: &Image, long_side: usize) -> Image {
         ((img.width as f64 * s).round() as usize).max(1),
         ((img.height as f64 * s).round() as usize).max(1),
     );
-    let data = resize_ch(
+    let mut enc = crate::buf::take(img.data.len());
+    enc.copy_from_slice(&img.data);
+    for_chunks(&mut enc, 1 << 16, |_, c| {
+        c.iter_mut().for_each(|v| *v = v.abs().sqrt().copysign(*v))
+    });
+    let mut data = resize_ch(
         Filter::Bilinear,
-        &img.data,
+        &enc,
         img.width,
         img.height,
         3,
@@ -82,6 +92,8 @@ pub fn downscale(img: &Image, long_side: usize) -> Image {
         h,
         None,
     );
+    crate::buf::give(enc);
+    for_chunks(&mut data, 1 << 16, |_, c| c.iter_mut().for_each(|v| *v *= v.abs()));
     Image::from_vec(w, h, data)
 }
 
@@ -471,5 +483,14 @@ mod tests {
         let small = downscale(&img, 100);
         assert_eq!((small.width, small.height), (100, 75));
         assert!(small.data.iter().all(|v| (v - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn downscale_averages_square_roots() {
+        // columns alternate 0 and 1: away from the borders the reduced value is ((0 + 1) / 2)^2, not 1 / 2
+        let data = (0..40 * 40 * 3).map(|i| ((i / 3) % 2) as f32).collect();
+        let small = downscale(&Image::from_vec(40, 40, data), 10);
+        let inner = small.data.chunks(30).flat_map(|row| &row[3..27]);
+        assert!(inner.into_iter().all(|v| (v - 0.25).abs() < 1e-3));
     }
 }
