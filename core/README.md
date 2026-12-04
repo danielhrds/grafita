@@ -21,7 +21,8 @@ opcode tags of LinearRaw files and decodes their JPEG XL image data (pixel-ident
 reference reader on lossless files); `scene` turns the samples into upright, exposed ACEScg with
 the DNG colour model (interpolated ForwardMatrix, AsShotNeutral white), the white balance
 controls, automatic exposure and hot pixel repair on long exposures (relative difference to the
-reference under 4e-4, same exposure and same hot pixels).
+reference under 4e-4, same exposure and same hot pixels). The grain of a photo opened from its file is seeded
+from the file's bytes (`dng::seed`), so the same photo gets the same grain on every device.
 
 `pipeline::Preview` is the interactive render: the frame is reduced once (sizes in the
 parameters are fractions of the long side, so a reduced frame renders as a reduced copy of the
@@ -47,8 +48,9 @@ cargo test --release
 cargo build --release --target aarch64-linux-android   # needs the Android NDK linker
 ```
 
-- `inspo-dng IN.dng OUT.npy [PARAMS] [key=value ...]` writes the scene-linear frame of a DNG
-  (or its cropped integer samples when OUT ends in `.raw.npy`) and prints the decode times.
+- `inspo-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]` writes the scene-linear
+  frame of a DNG (or its cropped integer samples when OUT ends in `.raw.npy`), or with a table
+  the film render, and prints the times.
 - `inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
   scene-linear frame and prints the time of each stage. PARAMS is a file of `key = value` lines.
 - `inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]` reduces a frame, renders it

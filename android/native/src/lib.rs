@@ -88,6 +88,8 @@ struct Session {
     scene_key: [f32; 6],
     /// upright size of the full image
     full: (usize, usize),
+    /// grain seed, from the file's bytes
+    seed: u64,
     info: String,
 }
 
@@ -161,6 +163,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let lut = Lut3D::from_bytes(&lut_bytes[..(lut_len.max(0) as usize).min(lut_bytes.len())])
             .map_err(|e| format!("film table: {e}"))?;
         let t = Instant::now();
+        let seed = dng::seed(&dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())]);
         let raw = dng::read(&dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())])
             .map_err(|e| format!("DNG: {e}"))?;
         let t_decode = t.elapsed().as_secs_f64();
@@ -171,7 +174,8 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let md = raw.md.clone();
         drop(raw);
         let frame = scene_frame(&md, auto_ev, &lin_small, &look);
-        let preview = Preview::from_frame(frame, lin.width.max(lin.height), lut.clone());
+        let preview =
+            Preview::from_frame(frame, lin.width.max(lin.height), lut.clone()).with_seed(seed);
         let full = if (5..=8).contains(&md.orientation) {
             (lin.height, lin.width)
         } else {
@@ -196,6 +200,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             lut,
             preview,
             full,
+            seed,
             info,
         };
         Ok(Box::into_raw(Box::new(s)) as i64)
@@ -272,7 +277,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
         let ws = scene_frame(&s.md, s.auto_ev, &s.lin, &p);
-        let img = pipeline::render(&ws, &p, &s.lut);
+        let img = pipeline::render_seeded(&ws, &p, &s.lut, s.seed);
         drop(ws);
         to_rgba(&img, out)?;
         Ok(t.elapsed().as_micros() as i64)

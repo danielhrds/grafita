@@ -533,6 +533,22 @@ pub fn read(b: &[u8]) -> io::Result<Raw> {
     })
 }
 
+/// A seed for random patterns (grain) that depends only on the file's bytes, so the same photo
+/// gets the same pattern on every device: 64-bit FNV-1a of the length and about 64 KiB of bytes
+/// spread over the file.
+pub fn seed(b: &[u8]) -> u64 {
+    let step = (b.len() / 65536).max(1);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in (b.len() as u64)
+        .to_le_bytes()
+        .into_iter()
+        .chain(b.iter().step_by(step).copied())
+    {
+        h = (h ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 /// Reads only the metadata of a DNG file held in memory.
 pub fn metadata(b: &[u8]) -> io::Result<Metadata> {
     Ok(parse(b)?.0)

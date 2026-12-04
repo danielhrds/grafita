@@ -1,10 +1,11 @@
 //! Decodes a DNG into the scene-referred frame the film render starts from:
-//! inspo-dng IN.dng OUT.npy [PARAMS] [key=value ...]
+//! inspo-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]
 //! OUT.npy is upright ACEScg with exposure applied; with OUT.npy ending in .raw.npy it holds
-//! the cropped integer samples instead.
+//! the cropped integer samples instead. With a table, OUT.npy is the film render, its grain
+//! seeded from the file as the app does.
 use std::time::Instant;
 
-use inspo_core::{dng, image::Image, npy, params::Params, scene};
+use inspo_core::{dng, image::Image, lut::Lut3D, npy, params::Params, pipeline, scene};
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
@@ -17,7 +18,12 @@ fn main() -> std::io::Result<()> {
         std::process::exit(2);
     }
     let mut p = Params::default();
+    let mut lut = None;
     for a in &args[3..] {
+        if let Some(path) = a.strip_prefix("lut=") {
+            lut = Some(Lut3D::load(path)?);
+            continue;
+        }
         match a.split_once('=') {
             Some((k, v)) => p.set(k, v.parse().map_err(std::io::Error::other)?)?,
             None => p = Params::parse(&std::fs::read_to_string(a)?)?,
@@ -47,5 +53,13 @@ fn main() -> std::io::Result<()> {
         "cct {:.0} K  duv {:.4}  auto {:+.3} EV  scale {:.4}  hot pixels {}",
         info.camera.cct, info.camera.duv, info.auto_ev, info.exposure_scale, info.hot_pixels
     );
-    npy::write(&args[2], &ws)
+    match lut {
+        Some(lut) => {
+            let t = Instant::now();
+            let out = pipeline::render_seeded(&ws, &p, &lut, dng::seed(&bytes));
+            eprintln!("render {:.0} ms", ms(t));
+            npy::write(&args[2], &out)
+        }
+        None => npy::write(&args[2], &ws),
+    }
 }

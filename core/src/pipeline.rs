@@ -14,10 +14,13 @@ fn clip(img: &mut Image) {
 }
 
 /// Renders `ws`; `timings` receives (stage, elapsed) in order.
+/// Renders a scene-linear frame. The grain pattern comes from `seed`, or from the image itself
+/// when there is none.
 pub fn render_timed(
     ws: &Image,
     p: &Params,
     lut: &Lut3D,
+    seed: Option<u64>,
     timings: &mut Vec<(&'static str, Duration)>,
 ) -> Image {
     let mut t = Instant::now();
@@ -37,13 +40,23 @@ pub fn render_timed(
     lap("lights", timings);
     let out = finish::apply(&out, p);
     lap("finish", timings);
-    let out = grain::apply(&out, p);
+    let out = match seed {
+        Some(s) if p.grain_amount > 0.0 => {
+            grain::add(&out, &grain::fields(s, out.width, out.height, p), p)
+        }
+        _ => grain::apply(&out, p),
+    };
     lap("grain", timings);
     out
 }
 
 pub fn render(ws: &Image, p: &Params, lut: &Lut3D) -> Image {
-    render_timed(ws, p, lut, &mut Vec::new())
+    render_timed(ws, p, lut, None, &mut Vec::new())
+}
+
+/// Renders with the grain pattern drawn from `seed` (see `dng::seed`).
+pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
+    render_timed(ws, p, lut, Some(seed), &mut Vec::new())
 }
 
 /// The frame reduced so its long side is at most `long_side`, with Pillow's antialiased bilinear
@@ -183,6 +196,13 @@ impl Preview {
         &self.ws
     }
 
+    /// Draws the grain pattern from `seed` instead of the frame (see `dng::seed`).
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self.keys = Default::default();
+        self
+    }
+
     /// Replaces the reduced frame (same size, new exposure or white balance): every step runs
     /// again on the next render, with the grain pattern kept.
     pub fn set_frame(&mut self, ws: Image) {
@@ -266,7 +286,7 @@ impl Preview {
                     self.finish = Some(finish::apply_with(input, blur, p));
                 }
                 7 => {
-                    // seeded from the scene, so the pattern holds still while sliders move
+                    // the seed is fixed per frame, so the pattern holds still while sliders move
                     let (w, h) = (self.ws.width, self.ws.height);
                     self.grain_fields =
                         (p.grain_amount > 0.0).then(|| grain::fields(self.seed, w, h, p));

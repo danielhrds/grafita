@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     let lut = Lut3D::load(&args[2])?;
     let t = Instant::now();
     let mut timings = Vec::new();
-    let out = pipeline::render_timed(&img, &p, &lut, &mut timings);
+    let out = pipeline::render_timed(&img, &p, &lut, None, &mut timings);
     let total = t.elapsed();
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
     let stages: Vec<String> = timings
