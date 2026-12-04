@@ -10,6 +10,7 @@ pub mod halation;
 pub mod highlights;
 pub mod image;
 pub mod lights;
+pub mod ljpeg;
 pub mod lut;
 pub mod npy;
 pub mod parallel;

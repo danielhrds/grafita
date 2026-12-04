@@ -9,6 +9,7 @@ use crate::{image::Image, parallel};
 
 pub const PHOTOMETRIC_LINEAR_RAW: u32 = 34892;
 pub const COMPRESSION_JPEG_XL: u32 = 52546;
+pub const COMPRESSION_LOSSLESS_JPEG: u32 = 7;
 
 pub type M64 = [[f64; 3]; 3];
 
@@ -469,6 +470,17 @@ fn decode_jxl(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
     Ok((w, h, out))
 }
 
+/// Decodes one lossless JPEG stream into samples, 3 per pixel. Encoders may split a line of
+/// RGB pixels into a different number of components per JPEG sample; only the order counts.
+fn decode_ljpeg(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
+    let f = crate::ljpeg::decode(data)?;
+    let line = f.width * f.components;
+    if !line.is_multiple_of(3) {
+        return Err(bad("lossless JPEG lines are not whole RGB pixels"));
+    }
+    Ok((line / 3, f.height, f.data))
+}
+
 #[derive(Clone)]
 pub struct Raw {
     pub md: Metadata,
@@ -482,9 +494,9 @@ pub struct Raw {
 pub fn read(b: &[u8]) -> io::Result<Raw> {
     let (md, layout) = parse(b)?;
     check_opcodes(&md)?;
-    if md.compression != COMPRESSION_JPEG_XL {
+    if md.compression != COMPRESSION_JPEG_XL && md.compression != COMPRESSION_LOSSLESS_JPEG {
         return Err(bad(format!(
-            "compression {} not supported, only JPEG XL",
+            "compression {} not supported, only JPEG XL and lossless JPEG",
             md.compression
         )));
     }
@@ -494,9 +506,12 @@ pub fn read(b: &[u8]) -> io::Result<Raw> {
         let data = b
             .get(off..off + n)
             .ok_or_else(|| bad("image data outside the file"))?;
-        let (tw, th, px) = decode_jxl(data)?;
+        let (tw, th, px) = match md.compression {
+            COMPRESSION_JPEG_XL => decode_jxl(data)?,
+            _ => decode_ljpeg(data)?,
+        };
         if tw < sw.min(w - x0) || th < sh.min(h - y0) {
-            return Err(bad("JPEG XL tile smaller than its TIFF tile"));
+            return Err(bad("compressed tile smaller than its TIFF tile"));
         }
         if layout.segments.len() == 1 && (tw, th) == (w, h) {
             full = px;
