@@ -3,97 +3,147 @@
 
 use std::io;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Params {
-    pub exposure_ev: f32,
-    pub auto_exposure: f32,
-    pub auto_key: f32,
-    pub auto_highlight_weight: f32,
-    pub auto_max_boost_ev: f32,
-    pub auto_max_cut_ev: f32,
-    pub hot_pixel_sigma: f32,
-    pub hot_pixel_ratio: f32,
-    pub hot_pixel_min_exposure_s: f32,
-    pub wb_adaptation: f32,
-    pub wb_temperature: f32,
-    pub wb_tint: f32,
-    pub wb_fixed_kelvin: f32,
-    pub wb_fixed_duv: f32,
-    pub halation_amount: f32,
-    pub halation_radius: f32,
-    pub halation_tint: f32,
-    pub highlight_compress: f32,
-    pub highlight_compress_ev: f32,
-    pub highlight_headroom_ev: f32,
-    pub highlight_compress_radius: f32,
-    pub highlight_compress_edge: f32,
-    pub highlight_detail: f32,
-    pub light_hue_keep: f32,
-    pub light_chroma: f32,
-    pub light_hue_area: f32,
-    pub light_lift: f32,
-    pub light_red_hue: f32,
-    pub light_floor: f32,
-    pub finish_mid_darken: f32,
-    pub finish_contrast: f32,
-    pub finish_pivot: f32,
-    pub finish_highlight_warmth: f32,
-    pub finish_saturation: f32,
-    pub finish_soften: f32,
-    pub finish_soften_radius: f32,
-    pub grain_amount: f32,
-    pub grain_size: f32,
-    pub grain_shadows: f32,
-    pub grain_highlights: f32,
-    pub grain_colour: f32,
+/// Engine step a parameter belongs to, in render order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Light,
+    WhiteBalance,
+    Halation,
+    Highlights,
+    Lights,
+    Finish,
+    Grain,
 }
 
-impl Default for Params {
-    fn default() -> Self {
-        Self {
-            exposure_ev: 0.0,
-            auto_exposure: 1.0,
-            auto_key: 0.59,
-            auto_highlight_weight: 0.7,
-            auto_max_boost_ev: 3.0,
-            auto_max_cut_ev: 3.0,
-            hot_pixel_sigma: 40.0,
-            hot_pixel_ratio: 8.0,
-            hot_pixel_min_exposure_s: 1.0,
-            wb_adaptation: 1.0,
-            wb_temperature: 0.0,
-            wb_tint: 0.0,
-            wb_fixed_kelvin: 0.0,
-            wb_fixed_duv: 0.0,
-            halation_amount: 0.0,
-            halation_radius: 0.0019,
-            halation_tint: 0.3,
-            highlight_compress: 0.0,
-            highlight_compress_ev: 2.0,
-            highlight_headroom_ev: 1.5,
-            highlight_compress_radius: 0.03,
-            highlight_compress_edge: 0.5,
-            highlight_detail: 0.0,
-            light_hue_keep: 0.0,
-            light_chroma: 1.0,
-            light_hue_area: 0.0,
-            light_lift: 0.0,
-            light_red_hue: 0.0,
-            light_floor: 0.0,
-            finish_mid_darken: 0.0,
-            finish_contrast: 0.0,
-            finish_pivot: 0.35,
-            finish_highlight_warmth: 0.0,
-            finish_saturation: 1.0,
-            finish_soften: 0.0,
-            finish_soften_radius: 3.0,
-            grain_amount: 0.0,
-            grain_size: 1.5,
-            grain_shadows: 0.4,
-            grain_highlights: 0.4,
-            grain_colour: 0.0,
+impl Stage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Light => "light",
+            Stage::WhiteBalance => "white_balance",
+            Stage::Halation => "halation",
+            Stage::Highlights => "highlights",
+            Stage::Lights => "lights",
+            Stage::Finish => "finish",
+            Stage::Grain => "grain",
         }
     }
+}
+
+/// What a parameter is, for tools that edit it: its range, default, unit and step. `at_open`
+/// marks parameters read only when a photo is opened (exposure measurement, hot pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spec {
+    pub key: &'static str,
+    pub stage: Stage,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub unit: &'static str,
+    pub at_open: bool,
+}
+
+macro_rules! params {
+    ($($name:ident: $default:expr, $min:expr, $max:expr, $unit:literal, $stage:ident $(, $open:ident)?;)*) => {
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct Params {
+            $(pub $name: f32,)*
+        }
+
+        impl Default for Params {
+            fn default() -> Self {
+                Self { $($name: $default,)* }
+            }
+        }
+
+        /// Every parameter, in render order.
+        pub const SPECS: &[Spec] = &[$(Spec {
+            key: stringify!($name),
+            stage: Stage::$stage,
+            min: $min,
+            max: $max,
+            default: $default,
+            unit: $unit,
+            at_open: params!(@open $($open)?),
+        },)*];
+
+        impl Params {
+            fn slot(&mut self, key: &str) -> Option<&mut f32> {
+                Some(match key {
+                    $(stringify!($name) => &mut self.$name,)*
+                    _ => return None,
+                })
+            }
+        }
+    };
+    (@open open) => { true };
+    (@open) => { false };
+}
+
+// Units: ev (stops), x (factor), s (seconds), k (kelvin; 0 = off), duv, deg (degrees),
+// side (fraction of the long side), px4k (pixels on a 4000 px long side), "" (plain number).
+params! {
+    exposure_ev: 0.0, -3.0, 3.0, "ev", Light;
+    auto_exposure: 1.0, 0.0, 1.0, "", Light, open;
+    auto_key: 0.59, 0.2, 1.2, "", Light, open;
+    auto_highlight_weight: 0.7, 0.0, 1.0, "", Light, open;
+    auto_max_boost_ev: 3.0, 0.0, 6.0, "ev", Light, open;
+    auto_max_cut_ev: 3.0, 0.0, 6.0, "ev", Light, open;
+    hot_pixel_sigma: 40.0, 0.0, 100.0, "", Light, open;
+    hot_pixel_ratio: 8.0, 2.0, 20.0, "x", Light, open;
+    hot_pixel_min_exposure_s: 1.0, 0.0, 30.0, "s", Light, open;
+    wb_adaptation: 1.0, 0.0, 1.0, "", WhiteBalance;
+    wb_temperature: 0.0, -1.0, 1.0, "", WhiteBalance;
+    wb_tint: 0.0, -1.0, 1.0, "", WhiteBalance;
+    wb_fixed_kelvin: 0.0, 0.0, 10000.0, "k", WhiteBalance;
+    wb_fixed_duv: 0.0, -0.02, 0.02, "duv", WhiteBalance;
+    halation_amount: 0.0, 0.0, 0.5, "", Halation;
+    halation_radius: 0.0019, 0.0005, 0.006, "side", Halation;
+    halation_tint: 0.3, 0.0, 1.0, "", Halation;
+    highlight_compress: 0.0, 0.0, 1.0, "", Highlights;
+    highlight_compress_ev: 2.0, 0.0, 4.0, "ev", Highlights;
+    highlight_headroom_ev: 1.5, 0.1, 3.0, "ev", Highlights;
+    highlight_compress_radius: 0.03, 0.005, 0.1, "side", Highlights;
+    highlight_compress_edge: 0.5, 0.1, 2.0, "", Highlights;
+    highlight_detail: 0.0, 0.0, 4.0, "x", Highlights;
+    light_hue_keep: 0.0, 0.0, 1.0, "", Lights;
+    light_chroma: 1.0, 0.0, 2.5, "x", Lights;
+    light_hue_area: 0.0, 0.0, 1.0, "", Lights;
+    light_lift: 0.0, 0.0, 1.0, "", Lights;
+    light_red_hue: 0.0, -20.0, 20.0, "deg", Lights;
+    light_floor: 0.0, 0.0, 1.0, "", Lights;
+    finish_mid_darken: 0.0, 0.0, 0.5, "", Finish;
+    finish_contrast: 0.0, -2.0, 2.0, "", Finish;
+    finish_pivot: 0.35, 0.1, 0.7, "", Finish;
+    finish_highlight_warmth: 0.0, -0.05, 0.05, "", Finish;
+    finish_saturation: 1.0, 0.0, 1.5, "x", Finish;
+    finish_soften: 0.0, 0.0, 1.0, "", Finish;
+    finish_soften_radius: 3.0, 0.5, 10.0, "px4k", Finish;
+    grain_amount: 0.0, 0.0, 0.05, "", Grain;
+    grain_size: 1.5, 0.5, 4.0, "px4k", Grain;
+    grain_shadows: 0.4, 0.0, 1.0, "", Grain;
+    grain_highlights: 0.4, 0.0, 1.0, "", Grain;
+    grain_colour: 0.0, 0.0, 1.0, "", Grain;
+}
+
+/// [`SPECS`] as text, one parameter per line: key, stage, min, max, default, unit (`-` when
+/// none) and `open` or `live`.
+pub fn specs_text() -> String {
+    SPECS
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {} {} {} {} {} {}
+",
+                s.key,
+                s.stage.name(),
+                s.min,
+                s.max,
+                s.default,
+                if s.unit.is_empty() { "-" } else { s.unit },
+                if s.at_open { "open" } else { "live" },
+            )
+        })
+        .collect()
 }
 
 impl Params {
@@ -111,53 +161,6 @@ impl Params {
     /// The value of one parameter by name.
     pub fn get(&self, key: &str) -> Option<f32> {
         self.clone().slot(key).map(|v| *v)
-    }
-
-    fn slot(&mut self, key: &str) -> Option<&mut f32> {
-        Some(match key {
-            "exposure_ev" => &mut self.exposure_ev,
-            "auto_exposure" => &mut self.auto_exposure,
-            "auto_key" => &mut self.auto_key,
-            "auto_highlight_weight" => &mut self.auto_highlight_weight,
-            "auto_max_boost_ev" => &mut self.auto_max_boost_ev,
-            "auto_max_cut_ev" => &mut self.auto_max_cut_ev,
-            "hot_pixel_sigma" => &mut self.hot_pixel_sigma,
-            "hot_pixel_ratio" => &mut self.hot_pixel_ratio,
-            "hot_pixel_min_exposure_s" => &mut self.hot_pixel_min_exposure_s,
-            "wb_adaptation" => &mut self.wb_adaptation,
-            "wb_temperature" => &mut self.wb_temperature,
-            "wb_tint" => &mut self.wb_tint,
-            "wb_fixed_kelvin" => &mut self.wb_fixed_kelvin,
-            "wb_fixed_duv" => &mut self.wb_fixed_duv,
-            "halation_amount" => &mut self.halation_amount,
-            "halation_radius" => &mut self.halation_radius,
-            "halation_tint" => &mut self.halation_tint,
-            "highlight_compress" => &mut self.highlight_compress,
-            "highlight_compress_ev" => &mut self.highlight_compress_ev,
-            "highlight_headroom_ev" => &mut self.highlight_headroom_ev,
-            "highlight_compress_radius" => &mut self.highlight_compress_radius,
-            "highlight_compress_edge" => &mut self.highlight_compress_edge,
-            "highlight_detail" => &mut self.highlight_detail,
-            "light_hue_keep" => &mut self.light_hue_keep,
-            "light_chroma" => &mut self.light_chroma,
-            "light_hue_area" => &mut self.light_hue_area,
-            "light_lift" => &mut self.light_lift,
-            "light_red_hue" => &mut self.light_red_hue,
-            "light_floor" => &mut self.light_floor,
-            "finish_mid_darken" => &mut self.finish_mid_darken,
-            "finish_contrast" => &mut self.finish_contrast,
-            "finish_pivot" => &mut self.finish_pivot,
-            "finish_highlight_warmth" => &mut self.finish_highlight_warmth,
-            "finish_saturation" => &mut self.finish_saturation,
-            "finish_soften" => &mut self.finish_soften,
-            "finish_soften_radius" => &mut self.finish_soften_radius,
-            "grain_amount" => &mut self.grain_amount,
-            "grain_size" => &mut self.grain_size,
-            "grain_shadows" => &mut self.grain_shadows,
-            "grain_highlights" => &mut self.grain_highlights,
-            "grain_colour" => &mut self.grain_colour,
-            _ => return None,
-        })
     }
 
     pub fn parse(text: &str) -> io::Result<Self> {
@@ -201,5 +204,21 @@ mod tests {
         assert!(Params::parse("nope = 1").is_err());
         assert_eq!(p.get("finish_soften"), Some(0.3));
         assert_eq!(p.get("nope"), None);
+    }
+
+    #[test]
+    fn specs_cover_every_parameter_with_defaults_in_range() {
+        let mut p = Params::default();
+        for s in SPECS {
+            assert!(s.min < s.max, "{}", s.key);
+            assert!((s.min..=s.max).contains(&s.default), "{}", s.key);
+            assert_eq!(p.get(s.key), Some(s.default), "{}", s.key);
+            p.set(s.key, s.default + 1.0).unwrap();
+        }
+        let keys: std::collections::HashSet<_> = SPECS.iter().map(|s| s.key).collect();
+        assert_eq!(keys.len(), SPECS.len());
+        assert_eq!(specs_text().lines().count(), SPECS.len());
+        assert!(specs_text().starts_with("exposure_ev light -3 3 0 ev live
+"));
     }
 }
