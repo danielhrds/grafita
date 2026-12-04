@@ -100,10 +100,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun displayName(activity: android.content.Context, uri: Uri): String =
+private fun displayName(activity: android.content.Context, uri: Uri): String = (
     activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        ?.substringBeforeLast('.') ?: "photo"
+        ?: uri.lastPathSegment?.substringAfterLast('/')
+    )?.substringBeforeLast('.') ?: "photo"
 
 @Composable
 fun Editor(engine: Engine, incoming: Uri?) {
