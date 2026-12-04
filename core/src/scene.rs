@@ -630,13 +630,25 @@ pub fn scene_linear(raw: &Raw, p: &Params) -> (Image, Info) {
     from_linear(&lin, &raw.md, p, hot_pixels)
 }
 
+/// Automatic exposure of a normalized frame, in EV. Depends only on the frame and the
+/// `auto_*` parameters, so it can be kept while white balance and exposure sliders move.
+pub fn auto_ev(lin: &Image, md: &Metadata, p: &Params) -> f64 {
+    let camera = camera_to_xyz(md);
+    auto_exposure(lin, camera.matrix[1], 2f64.powf(md.baseline_exposure), p)
+}
+
+/// Camera RGB to exposed ACEScg, given the automatic exposure; also returns the gain.
+pub fn scene_matrix(md: &Metadata, p: &Params, auto_ev: f64) -> (M64, Camera, f64) {
+    let (m, camera) = camera_to_acescg(md, p);
+    let gain = 2f64.powf(md.baseline_exposure) * 2f64.powf(auto_ev + p.exposure_ev as f64);
+    (scale(&m, gain), camera, gain)
+}
+
 /// The colour and exposure part of `scene_linear`, for a frame already normalized.
 pub fn from_linear(lin: &Image, md: &Metadata, p: &Params, hot_pixels: usize) -> (Image, Info) {
-    let (m, camera) = camera_to_acescg(md, p);
-    let baseline = 2f64.powf(md.baseline_exposure);
-    let auto_ev = auto_exposure(lin, camera.matrix[1], baseline, p);
-    let exposure_scale = baseline * 2f64.powf(auto_ev + p.exposure_ev as f64);
-    let ws = apply_matrix_oriented(lin, &scale(&m, exposure_scale), md.orientation);
+    let auto_ev = auto_ev(lin, md, p);
+    let (m, camera, exposure_scale) = scene_matrix(md, p, auto_ev);
+    let ws = apply_matrix_oriented(lin, &m, md.orientation);
     (
         ws,
         Info {

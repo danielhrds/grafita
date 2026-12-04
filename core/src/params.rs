@@ -99,7 +99,22 @@ impl Default for Params {
 impl Params {
     /// Sets one parameter by name; unknown names are an error.
     pub fn set(&mut self, key: &str, v: f32) -> io::Result<()> {
-        let slot = match key {
+        *self.slot(key).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown parameter {key}"),
+            )
+        })? = v;
+        Ok(())
+    }
+
+    /// The value of one parameter by name.
+    pub fn get(&self, key: &str) -> Option<f32> {
+        self.clone().slot(key).map(|v| *v)
+    }
+
+    fn slot(&mut self, key: &str) -> Option<&mut f32> {
+        Some(match key {
             "exposure_ev" => &mut self.exposure_ev,
             "auto_exposure" => &mut self.auto_exposure,
             "auto_key" => &mut self.auto_key,
@@ -141,19 +156,18 @@ impl Params {
             "grain_shadows" => &mut self.grain_shadows,
             "grain_highlights" => &mut self.grain_highlights,
             "grain_colour" => &mut self.grain_colour,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("unknown parameter {key}"),
-                ));
-            }
-        };
-        *slot = v;
-        Ok(())
+            _ => return None,
+        })
     }
 
     pub fn parse(text: &str) -> io::Result<Self> {
         let mut p = Self::default();
+        p.apply(text)?;
+        Ok(p)
+    }
+
+    /// Sets the parameters named in `key = value` lines, keeping the others.
+    pub fn apply(&mut self, text: &str) -> io::Result<()> {
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
@@ -168,9 +182,9 @@ impl Params {
             let v: f32 = v.trim().parse().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, format!("not a number: {line}"))
             })?;
-            p.set(k.trim(), v)?;
+            self.set(k.trim(), v)?;
         }
-        Ok(p)
+        Ok(())
     }
 }
 
@@ -185,5 +199,7 @@ mod tests {
         assert_eq!(p.finish_soften, 0.3);
         assert_eq!(p.grain_size, 1.5);
         assert!(Params::parse("nope = 1").is_err());
+        assert_eq!(p.get("finish_soften"), Some(0.3));
+        assert_eq!(p.get("nope"), None);
     }
 }

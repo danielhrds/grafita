@@ -138,6 +138,7 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
 pub struct Preview {
     ws: Image,
     full_long: usize,
+    seed: u64,
     grain_gain: Option<(f32, f32)>,
     lut: Lut3D,
     keys: [Option<Vec<f32>>; 9],
@@ -154,9 +155,15 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(full: &Image, long_side: usize, lut: Lut3D) -> Self {
+        Self::from_frame(downscale(full, long_side), full.width.max(full.height), lut)
+    }
+
+    /// A preview of an already reduced frame; `full_long` is the long side of the full frame.
+    pub fn from_frame(ws: Image, full_long: usize, lut: Lut3D) -> Self {
         Self {
-            ws: downscale(full, long_side),
-            full_long: full.width.max(full.height),
+            seed: grain::seed(&ws),
+            ws,
+            full_long,
             grain_gain: None,
             lut,
             keys: Default::default(),
@@ -174,6 +181,14 @@ impl Preview {
 
     pub fn frame(&self) -> &Image {
         &self.ws
+    }
+
+    /// Replaces the reduced frame (same size, new exposure or white balance): every step runs
+    /// again on the next render, with the grain pattern kept.
+    pub fn set_frame(&mut self, ws: Image) {
+        assert_eq!((ws.width, ws.height), (self.ws.width, self.ws.height));
+        self.ws = ws;
+        self.keys = Default::default();
     }
 
     /// Grain on the reduced frame is drawn weaker by this factor, so it looks as the full
@@ -253,8 +268,8 @@ impl Preview {
                 7 => {
                     // seeded from the scene, so the pattern holds still while sliders move
                     let (w, h) = (self.ws.width, self.ws.height);
-                    self.grain_fields = (p.grain_amount > 0.0)
-                        .then(|| grain::fields(grain::seed(&self.ws), w, h, p));
+                    self.grain_fields =
+                        (p.grain_amount > 0.0).then(|| grain::fields(self.seed, w, h, p));
                 }
                 _ => {
                     let input = self.finish.as_ref().unwrap();
