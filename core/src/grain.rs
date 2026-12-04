@@ -5,7 +5,7 @@
 //! always gets the same grain; it is statistically, not numerically, the reference's.
 
 use crate::image::Image;
-use crate::parallel::{for_chunks, map_px};
+use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
 use crate::resample::{Filter, resize_with};
 
@@ -131,6 +131,30 @@ pub fn field(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
     map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]])
 }
 
+fn std_dev(v: &[f32]) -> f64 {
+    let n = v.len() as f64;
+    let mean = v.iter().map(|&x| x as f64).sum::<f64>() / n;
+    (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
+}
+
+/// Strength of grain drawn on a frame reduced from `full_long` to `view_long` pixels, relative
+/// to the grain of the full frame reduced to that size (which averages neighbouring grains).
+/// Measured on a patch: grain at full size reduced with the preview's filter, against grain
+/// drawn at the reduced size.
+pub fn view_gain(full_long: usize, view_long: usize, grain_size: f32) -> f32 {
+    if view_long >= full_long {
+        return 1.0;
+    }
+    const PATCH: usize = 256;
+    let s = view_long as f64 / full_long as f64;
+    let big = (PATCH as f64 / s).round() as usize;
+    let size = grain_size as f64 / REFERENCE_SIDE;
+    let full = field(1, big, big, size * full_long as f64);
+    let reduced = resize_with(Filter::Bilinear, &full, big, big, PATCH, PATCH, None);
+    let view = field(2, PATCH, PATCH, size * view_long as f64);
+    (std_dev(&reduced) / std_dev(&view)) as f32
+}
+
 /// Strength (0..1) for a display-encoded level: 1 at 0.5, `shadows` at 0, `highlights` at 1.
 pub fn response(level: f64, shadows: f64, highlights: f64) -> f64 {
     let t = level.clamp(0.0, 1.0);
@@ -144,12 +168,39 @@ pub fn response(level: f64, shadows: f64, highlights: f64) -> f64 {
     }
 }
 
+/// The noise of one frame: a luminance field and, with `grain_colour`, one per channel.
+pub struct Fields {
+    mono: Vec<f32>,
+    colour: Vec<Vec<f32>>,
+}
+
+/// Fields of a `w` x `h` frame for `grain_size` and `grain_colour`, drawn from `seed`.
+pub fn fields(seed: u64, w: usize, h: usize, p: &Params) -> Fields {
+    let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
+    let mut s = seed;
+    let mono = field(splitmix(&mut s), w, h, scale);
+    let colour = if p.grain_colour > 0.0 {
+        (0..3)
+            .map(|_| field(splitmix(&mut s), w, h, scale))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Fields { mono, colour }
+}
+
 pub fn apply(img: &Image, p: &Params) -> Image {
     if p.grain_amount <= 0.0 {
         return img.clone();
     }
-    let (w, h) = (img.width, img.height);
-    let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
+    add(img, &fields(seed(img), img.width, img.height, p), p)
+}
+
+/// Adds grain from `f` with the strength and tone response in `p`.
+pub fn add(img: &Image, f: &Fields, p: &Params) -> Image {
+    if p.grain_amount <= 0.0 {
+        return img.clone();
+    }
     let table: Vec<f32> = (0..LEVELS)
         .map(|i| {
             let r = response(
@@ -160,27 +211,14 @@ pub fn apply(img: &Image, p: &Params) -> Image {
             p.grain_amount * r as f32
         })
         .collect();
-    let mut s = seed(img);
-    let n = field(splitmix(&mut s), w, h, scale);
-    let colour: Vec<Vec<f32>> = if p.grain_colour > 0.0 {
-        (0..3)
-            .map(|_| field(splitmix(&mut s), w, h, scale))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let mut out = img.clone();
-    for_chunks(&mut out.data, w * 3, |start, line| {
-        let first = start / 3;
-        for (j, px) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let i = first + j;
-            let level = (px[0] * LUMA[0] + px[1] * LUMA[1] + px[2] * LUMA[2]).clamp(0.0, 1.0);
-            let k = table[(level * (LEVELS - 1) as f32) as usize];
-            let g = n[i] * k;
-            for (c, v) in px.iter_mut().enumerate() {
-                let extra = colour.get(c).map_or(0.0, |f| p.grain_colour * k * f[i]);
-                *v = (*v + g + extra).clamp(0.0, 1.0);
-            }
+    update_px::<3, _>(&mut out.data, |i, px| {
+        let level = (px[0] * LUMA[0] + px[1] * LUMA[1] + px[2] * LUMA[2]).clamp(0.0, 1.0);
+        let k = table[(level * (LEVELS - 1) as f32) as usize];
+        let g = f.mono[i] * k;
+        for (c, v) in px.iter_mut().enumerate() {
+            let extra = f.colour.get(c).map_or(0.0, |n| p.grain_colour * k * n[i]);
+            *v = (*v + g + extra).clamp(0.0, 1.0);
         }
     });
     out
@@ -207,6 +245,14 @@ mod tests {
         let var = f.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / f.len() as f64;
         assert!((var - 1.0).abs() < 0.05, "{var}");
         assert_eq!(f, field(3, 400, 300, 2.5));
+    }
+
+    #[test]
+    fn view_gain_is_below_one_and_falls_with_the_view() {
+        let a = view_gain(4000, 1920, 1.5);
+        let b = view_gain(4000, 1080, 1.5);
+        assert!(b < a && a < 1.0 && b > 0.2, "{a} {b}");
+        assert_eq!(view_gain(2000, 2000, 1.5), 1.0);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::params::Params;
+use crate::resample::{Filter, resize_ch};
 use crate::{finish, grain, halation, highlights, lights};
 
 fn clip(img: &mut Image) {
@@ -43,4 +44,268 @@ pub fn render_timed(
 
 pub fn render(ws: &Image, p: &Params, lut: &Lut3D) -> Image {
     render_timed(ws, p, lut, &mut Vec::new())
+}
+
+/// The frame reduced so its long side is at most `long_side`, with Pillow's antialiased bilinear
+/// filter. Sizes in the render parameters are fractions of the long side, so a reduced frame
+/// renders as a reduced copy of the full render.
+pub fn downscale(img: &Image, long_side: usize) -> Image {
+    let long = img.width.max(img.height);
+    if long <= long_side {
+        return img.clone();
+    }
+    let s = long_side as f64 / long as f64;
+    let (w, h) = (
+        ((img.width as f64 * s).round() as usize).max(1),
+        ((img.height as f64 * s).round() as usize).max(1),
+    );
+    let data = resize_ch(
+        Filter::Bilinear,
+        &img.data,
+        img.width,
+        img.height,
+        3,
+        w,
+        h,
+        None,
+    );
+    Image::from_vec(w, h, data)
+}
+
+/// Steps of the interactive render, in order. Each keeps its result and re-runs only when the
+/// parameters it reads change or an earlier step re-ran.
+pub const STEPS: [&str; 9] = [
+    "halation field",
+    "halation",
+    "highlights",
+    "table and scene analysis",
+    "lights",
+    "soften blur",
+    "finish",
+    "grain field",
+    "grain",
+];
+
+/// The steps whose results each step reads (the reduced frame aside).
+const STEP_INPUTS: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[2, 3], &[4], &[4, 5], &[], &[6, 7]];
+
+fn step_key(p: &Params, step: usize) -> Vec<f32> {
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    match step {
+        0 => vec![on(p.halation_amount > 0.0), p.halation_radius],
+        1 => vec![p.halation_amount, p.halation_tint],
+        2 => vec![
+            p.highlight_compress,
+            p.highlight_compress_ev,
+            p.highlight_headroom_ev,
+            p.highlight_compress_radius,
+            p.highlight_compress_edge,
+            p.highlight_detail,
+        ],
+        3 => vec![on(lights::active(p))],
+        4 => vec![
+            p.light_hue_keep,
+            p.light_chroma,
+            p.light_hue_area,
+            p.light_red_hue,
+            p.light_floor,
+            p.light_lift,
+        ],
+        5 => vec![on(p.finish_soften > 0.0), p.finish_soften_radius],
+        6 => vec![
+            p.finish_mid_darken,
+            p.finish_contrast,
+            p.finish_pivot,
+            p.finish_highlight_warmth,
+            p.finish_saturation,
+            p.finish_soften,
+        ],
+        7 => vec![
+            on(p.grain_amount > 0.0),
+            p.grain_size,
+            on(p.grain_colour > 0.0),
+        ],
+        _ => vec![
+            p.grain_amount,
+            p.grain_shadows,
+            p.grain_highlights,
+            p.grain_colour,
+        ],
+    }
+}
+
+/// Interactive render of a reduced frame (see [`STEPS`]).
+pub struct Preview {
+    ws: Image,
+    full_long: usize,
+    grain_gain: Option<(f32, f32)>,
+    lut: Lut3D,
+    keys: [Option<Vec<f32>>; 9],
+    grain_fields: Option<grain::Fields>,
+    halation_field: Option<Vec<f32>>,
+    halation: Option<Image>,
+    highlights: Option<Image>,
+    table: Option<(Image, Option<lights::Analysis>)>,
+    lights: Option<Image>,
+    soften: Option<Option<Vec<f32>>>,
+    finish: Option<Image>,
+    grain: Option<Image>,
+}
+
+impl Preview {
+    pub fn new(full: &Image, long_side: usize, lut: Lut3D) -> Self {
+        Self {
+            ws: downscale(full, long_side),
+            full_long: full.width.max(full.height),
+            grain_gain: None,
+            lut,
+            keys: Default::default(),
+            grain_fields: None,
+            halation_field: None,
+            halation: None,
+            highlights: None,
+            table: None,
+            lights: None,
+            soften: None,
+            finish: None,
+            grain: None,
+        }
+    }
+
+    pub fn frame(&self) -> &Image {
+        &self.ws
+    }
+
+    /// Grain on the reduced frame is drawn weaker by this factor, so it looks as the full
+    /// render's grain does when that render is shown at the preview's size.
+    fn grain_gain(&mut self, size: f32) -> f32 {
+        match self.grain_gain {
+            Some((s, g)) if s == size => g,
+            _ => {
+                let long = self.ws.width.max(self.ws.height);
+                let g = grain::view_gain(self.full_long, long, size);
+                self.grain_gain = Some((size, g));
+                g
+            }
+        }
+    }
+
+    /// Renders with `p`; returns the image and the first step that had to run (`STEPS.len()`
+    /// when nothing changed). A step runs when the parameters it reads changed or a step it
+    /// takes its input from ran.
+    pub fn render(&mut self, p: &Params) -> (&Image, usize) {
+        let mut ran = [false; STEPS.len()];
+        for s in 0..STEPS.len() {
+            ran[s] = self.keys[s].as_deref() != Some(&step_key(p, s)[..])
+                || STEP_INPUTS[s].iter().any(|&d| ran[d]);
+        }
+        let first = ran.iter().position(|&r| r).unwrap_or(STEPS.len());
+        let gain = self.grain_gain(p.grain_size);
+        for step in (0..STEPS.len()).filter(|&s| ran[s]) {
+            match step {
+                0 => {
+                    self.halation_field = (p.halation_amount > 0.0)
+                        .then(|| halation::field(&self.ws, p.halation_radius));
+                }
+                1 => {
+                    self.halation = Some(match &self.halation_field {
+                        Some(f) => halation::combine(&self.ws, f, p),
+                        None => self.ws.clone(),
+                    });
+                }
+                2 => {
+                    let input = self.halation.as_ref().unwrap();
+                    self.highlights = Some(highlights::compress(input, p));
+                }
+                3 => {
+                    let input = self.highlights.as_ref().unwrap();
+                    let mut out = self.lut.apply(input);
+                    clip(&mut out);
+                    let an = lights::active(p).then(|| lights::Analysis::new(input));
+                    self.table = Some((out, an));
+                }
+                4 => {
+                    let (out, an) = self.table.as_ref().unwrap();
+                    let ws = self.highlights.as_ref().unwrap();
+                    self.lights = Some(match an {
+                        Some(an) => {
+                            let mut res = lights::restore_with(out, ws, an, p, &self.lut);
+                            clip(&mut res);
+                            res
+                        }
+                        None => out.clone(),
+                    });
+                }
+                5 => {
+                    self.soften = Some(finish::soften_blur(self.lights.as_ref().unwrap(), p));
+                }
+                6 => {
+                    let input = self.lights.as_ref().unwrap();
+                    let blur = self.soften.as_ref().unwrap().as_deref();
+                    self.finish = Some(finish::apply_with(input, blur, p));
+                }
+                7 => {
+                    // seeded from the scene, so the pattern holds still while sliders move
+                    let (w, h) = (self.ws.width, self.ws.height);
+                    self.grain_fields = (p.grain_amount > 0.0)
+                        .then(|| grain::fields(grain::seed(&self.ws), w, h, p));
+                }
+                _ => {
+                    let input = self.finish.as_ref().unwrap();
+                    self.grain = Some(match &self.grain_fields {
+                        Some(f) => {
+                            let q = Params {
+                                grain_amount: p.grain_amount * gain,
+                                ..p.clone()
+                            };
+                            grain::add(input, f, &q)
+                        }
+                        None => input.clone(),
+                    });
+                }
+            }
+            self.keys[step] = Some(step_key(p, step));
+        }
+        (self.grain.as_ref().unwrap(), first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_reruns_only_what_changed_and_matches_a_full_render() {
+        let (w, h) = (40, 30);
+        let data: Vec<f32> = (0..w * h * 3).map(|i| (i % 97) as f32 / 40.0).collect();
+        let img = Image::from_vec(w, h, data);
+        let lut = Lut3D::new(2, -8.0, 8.0, 0.18, [0.0f32, 1.0].repeat(12));
+        let mut p = Params {
+            halation_amount: 0.15,
+            finish_saturation: 0.8,
+            ..Params::default()
+        };
+        let mut pv = Preview::new(&img, 100, lut.clone());
+        let (out, first) = pv.render(&p);
+        assert_eq!(first, 0);
+        assert_eq!(*out, render(&img, &p, &lut));
+        assert_eq!(pv.render(&p).1, STEPS.len());
+        p.finish_saturation = 0.9;
+        let (out, first) = pv.render(&p);
+        assert_eq!(first, 6);
+        assert_eq!(*out, render(&img, &p, &lut));
+        p.halation_amount = 0.3;
+        p.light_chroma = 1.3;
+        let (out, first) = pv.render(&p);
+        assert_eq!(first, 1);
+        assert_eq!(*out, render(&img, &p, &lut));
+    }
+
+    #[test]
+    fn downscale_keeps_the_aspect_and_the_mean() {
+        let img = Image::from_vec(400, 300, vec![0.25; 400 * 300 * 3]);
+        let small = downscale(&img, 100);
+        assert_eq!((small.width, small.height), (100, 75));
+        assert!(small.data.iter().all(|v| (v - 0.25).abs() < 1e-6));
+    }
 }

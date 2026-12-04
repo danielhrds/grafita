@@ -16,6 +16,13 @@ used (largest difference in float and in 8-bit output).
 | grain | `grain` | own random numbers; same standard deviation per tone band as the reference |
 | whole film render | `pipeline` | 8-bit 1 level in under 0.01 % of pixels without grain |
 
+`pipeline::Preview` is the interactive render: the frame is reduced once (sizes in the
+parameters are fractions of the long side, so a reduced frame renders as a reduced copy of the
+full render) and every step keeps its result, so moving a slider re-runs only the steps that
+read that parameter or depend on one that ran. Grain on the preview is seeded from the scene, so
+it holds still while sliders move, and drawn weaker so it looks as the full render's grain does
+when shown at the preview's size.
+
 Shared pieces: `resample` (box and near-Gaussian blurs with float64 sums, Pillow's bilinear and
 bicubic resize and block reduce), `color` (matrices and Oklab), `params` (names and defaults of
 the reference's render parameters).
@@ -35,6 +42,8 @@ cargo build --release --target aarch64-linux-android   # needs the Android NDK l
 
 - `inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
   scene-linear frame and prints the time of each stage. PARAMS is a file of `key = value` lines.
+- `inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]` reduces a frame, renders it
+  and times re-renders as one parameter per step moves back and forth.
 - `inspo-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]` runs one stage
   (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
 - `inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.

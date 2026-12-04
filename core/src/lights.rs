@@ -7,6 +7,8 @@ use crate::color::{
     ACESCG_Y, dot, eotf, linear_to_oklab, oetf, oklab_to_linear, scene_oklab, smoothstep,
     srgb_eotf, wrap,
 };
+use std::sync::OnceLock;
+
 use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::parallel::{map_px, update_px};
@@ -140,23 +142,58 @@ pub fn active(p: &Params) -> bool {
     p.light_hue_keep > 0.0 || p.light_chroma != 1.0 || p.light_lift > 0.0 || p.light_floor > 0.0
 }
 
+/// What the light colour pass reads from the scene alone: its smoothed Oklab, the light
+/// weight of each pixel and, when asked for, the hue of the light around it.
+pub struct Analysis {
+    src: Vec<f32>,
+    w: Vec<f32>,
+    any: bool,
+    area: OnceLock<Vec<f32>>,
+    width: usize,
+    height: usize,
+}
+
+impl Analysis {
+    pub fn new(ws: &Image) -> Self {
+        let (width, height) = (ws.width, ws.height);
+        let mut src = map_px::<3, 3, _>(&ws.data, |_, v| scene_oklab(v));
+        let sigma = SMOOTH * width.max(height) as f64;
+        if sigma >= 0.5 {
+            src = gaussian_blur(&src, width, 3, sigma);
+        }
+        let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
+        let any = w.iter().any(|&v| v != 0.0);
+        Self {
+            src,
+            w,
+            any,
+            area: OnceLock::new(),
+            width,
+            height,
+        }
+    }
+
+    fn area(&self) -> &[f32] {
+        self.area
+            .get_or_init(|| area_hue(&self.src, &self.w, self.width, self.height))
+    }
+}
+
 /// `out` is the table's display-encoded output (clipped), `ws` its scene-linear ACEScg input.
 pub fn restore(out: &Image, ws: &Image, p: &Params, lut: &Lut3D) -> Image {
     if !active(p) {
         return out.clone();
     }
-    let (width, height) = (ws.width, ws.height);
-    let mut src = map_px::<3, 3, _>(&ws.data, |_, v| scene_oklab(v));
-    let sigma = SMOOTH * width.max(height) as f64;
-    if sigma >= 0.5 {
-        src = gaussian_blur(&src, width, 3, sigma);
-    }
-    let src3 = src.as_chunks::<3>().0;
-    let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
-    if w.iter().all(|&v| v == 0.0) {
+    restore_with(out, ws, &Analysis::new(ws), p, lut)
+}
+
+/// [`restore`] with the scene analysis already made.
+pub fn restore_with(out: &Image, ws: &Image, an: &Analysis, p: &Params, lut: &Lut3D) -> Image {
+    if !active(p) || !an.any {
         return out.clone();
     }
-    let area = (p.light_hue_area > 0.0).then(|| area_hue(&src, &w, width, height));
+    let (src3, w) = (an.src.as_chunks::<3>().0, &an.w);
+    let area = (p.light_hue_area > 0.0).then(|| an.area());
     let grey = (p.light_lift > 0.0).then(|| GreyAxis::new(lut));
     let red_turn = p.light_red_hue.to_radians();
     let ws3 = ws.data.as_chunks::<3>().0;

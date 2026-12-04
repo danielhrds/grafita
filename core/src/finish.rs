@@ -36,23 +36,32 @@ pub fn active(p: &Params) -> bool {
         || p.finish_soften > 0.0
 }
 
+/// The blur `finish_soften` mixes in, or None when soften is off or the blur too small.
+pub fn soften_blur(img: &Image, p: &Params) -> Option<Vec<f32>> {
+    let sigma = p.finish_soften_radius as f64 * img.width.max(img.height) as f64 / REFERENCE_SIDE;
+    (p.finish_soften > 0.0 && sigma >= 0.3).then(|| gaussian_blur(&img.data, img.width, 3, sigma))
+}
+
 pub fn apply(img: &Image, p: &Params) -> Image {
     if !active(p) {
         return img.clone();
     }
+    apply_with(img, soften_blur(img, p).as_deref(), p)
+}
+
+/// [`apply`] with the soften blur already computed.
+pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
+    if !active(p) {
+        return img.clone();
+    }
     let mut out = img.clone();
-    if p.finish_soften > 0.0 {
-        let sigma =
-            p.finish_soften_radius as f64 * img.width.max(img.height) as f64 / REFERENCE_SIDE;
-        if sigma >= 0.3 {
-            let blur = gaussian_blur(&img.data, img.width, 3, sigma);
-            let s = p.finish_soften;
-            update_px::<3, _>(&mut out.data, |i, px| {
-                for c in 0..3 {
-                    px[c] += s * (blur[i * 3 + c] - px[c]);
-                }
-            });
-        }
+    if let Some(blur) = blur {
+        let s = p.finish_soften;
+        update_px::<3, _>(&mut out.data, |i, px| {
+            for c in 0..3 {
+                px[c] += s * (blur[i * 3 + c] - px[c]);
+            }
+        });
     }
     let tone = p.finish_mid_darken > 0.0
         || p.finish_contrast != 0.0

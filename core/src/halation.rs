@@ -46,15 +46,16 @@ fn spread(rgb: &[f32], w: usize, h: usize, radius_px: f64) -> Vec<f32> {
     resize_ch(Filter::Bilinear, &field, sw, sh, 3, w, h, bbox)
 }
 
-pub fn apply(ws: &Image, p: &Params) -> Image {
-    if p.halation_amount <= 0.0 {
-        return ws.clone();
-    }
-    let radius_px = p.halation_radius as f64 * ws.width.max(ws.height) as f64;
-    let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
+/// The blurred light the halo is made of, for `halation_radius` (a fraction of the long side).
+pub fn field(ws: &Image, radius: f32) -> Vec<f32> {
+    let radius_px = radius as f64 * ws.width.max(ws.height) as f64;
     let pos = map_px::<3, 3, _>(&ws.data, |_, v| v.map(|x| x.max(0.0)));
-    let field = spread(&pos, ws.width, ws.height, radius_px);
-    drop(pos);
+    spread(&pos, ws.width, ws.height, radius_px)
+}
+
+/// Adds a `field` from [`field`] to `ws` with the strengths in `p`.
+pub fn combine(ws: &Image, field: &[f32], p: &Params) -> Image {
+    let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
     let mut out = ws.clone();
     update_px::<3, _>(&mut out.data, |i, px| {
         for c in 0..3 {
@@ -62,6 +63,13 @@ pub fn apply(ws: &Image, p: &Params) -> Image {
         }
     });
     out
+}
+
+pub fn apply(ws: &Image, p: &Params) -> Image {
+    if p.halation_amount <= 0.0 {
+        return ws.clone();
+    }
+    combine(ws, &field(ws, p.halation_radius), p)
 }
 
 #[cfg(test)]
