@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::image::Image;
 use crate::lut::Lut3D;
-use crate::params::Params;
 use crate::parallel::for_chunks;
+use crate::params::Params;
 use crate::resample::{Filter, resize_ch};
 use crate::{finish, grain, halation, highlights, lights};
 
@@ -82,18 +82,11 @@ pub fn downscale(img: &Image, long_side: usize) -> Image {
     for_chunks(&mut enc, 1 << 16, |_, c| {
         c.iter_mut().for_each(|v| *v = v.abs().sqrt().copysign(*v))
     });
-    let mut data = resize_ch(
-        Filter::Bilinear,
-        &enc,
-        img.width,
-        img.height,
-        3,
-        w,
-        h,
-        None,
-    );
+    let mut data = resize_ch(Filter::Bilinear, &enc, img.width, img.height, 3, w, h, None);
     crate::buf::give(enc);
-    for_chunks(&mut data, 1 << 16, |_, c| c.iter_mut().for_each(|v| *v *= v.abs()));
+    for_chunks(&mut data, 1 << 16, |_, c| {
+        c.iter_mut().for_each(|v| *v *= v.abs())
+    });
     Image::from_vec(w, h, data)
 }
 

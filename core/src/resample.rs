@@ -146,7 +146,6 @@ pub fn gaussian_blur(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
     b
 }
 
-
 /// Weights of a Gaussian of `sigma` pixels for a reduced image, where the blur it stands for is
 /// often below a pixel: up to 1 pixel a three-tap kernel of the same variance, above that the
 /// sampled Gaussian out to 3 sigma.
@@ -156,7 +155,9 @@ fn gaussian_weights(sigma: f64) -> Vec<f32> {
         return [a, 1.0 - 2.0 * a, a].map(|v| v as f32).to_vec();
     }
     let r = (3.0 * sigma).ceil() as isize;
-    let w: Vec<f64> = (-r..=r).map(|k| (-(k * k) as f64 / (2.0 * sigma * sigma)).exp()).collect();
+    let w: Vec<f64> = (-r..=r)
+        .map(|k| (-(k * k) as f64 / (2.0 * sigma * sigma)).exp())
+        .collect();
     let sum: f64 = w.iter().sum();
     w.iter().map(|v| (v / sum) as f32).collect()
 }
