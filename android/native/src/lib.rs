@@ -64,10 +64,10 @@ fn text(b: &[u8], len: i32) -> Result<&str, String> {
     std::str::from_utf8(&b[..(len.max(0) as usize).min(b.len())]).map_err(|e| e.to_string())
 }
 
-/// Scene parameters: a change re-colours the reduced frame before the film steps.
-fn scene_key(p: &Params) -> [f32; 6] {
+/// White balance parameters: a change re-colours the reduced frame before the film steps.
+/// Exposure is not among them: the preview applies it as a gain on the kept frame.
+fn scene_key(p: &Params) -> [f32; 5] {
     [
-        p.exposure_ev,
         p.wb_adaptation,
         p.wb_temperature,
         p.wb_tint,
@@ -85,7 +85,7 @@ struct Session {
     look: Params,
     lut: Lut3D,
     preview: Preview,
-    scene_key: [f32; 6],
+    scene_key: [f32; 5],
     /// upright size of the full image
     full: (usize, usize),
     /// grain seed, from the file's bytes
@@ -97,6 +97,14 @@ fn params(s: &Session, overrides: &str) -> Result<Params, String> {
     let mut p = s.look.clone();
     p.apply(overrides).map_err(|e| e.to_string())?;
     Ok(p)
+}
+
+/// The parameters with the manual exposure taken out (the preview adds it as a gain).
+fn without_exposure(p: &Params) -> Params {
+    Params {
+        exposure_ev: 0.0,
+        ..p.clone()
+    }
 }
 
 fn scene_frame(md: &Metadata, auto_ev: f64, lin: &Image, p: &Params) -> Image {
@@ -173,9 +181,10 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let lin_small = pipeline::downscale(&lin, long_side.max(64) as usize);
         let md = raw.md.clone();
         drop(raw);
-        let frame = scene_frame(&md, auto_ev, &lin_small, &look);
-        let preview =
+        let frame = scene_frame(&md, auto_ev, &lin_small, &without_exposure(&look));
+        let mut preview =
             Preview::from_frame(frame, lin.width.max(lin.height), lut.clone()).with_seed(seed);
+        preview.set_exposure(look.exposure_ev.exp2());
         let full = if (5..=8).contains(&md.orientation) {
             (lin.height, lin.width)
         } else {
@@ -251,10 +260,11 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
         if scene_key(&p) != s.scene_key {
-            let frame = scene_frame(&s.md, s.auto_ev, &s.lin_small, &p);
+            let frame = scene_frame(&s.md, s.auto_ev, &s.lin_small, &without_exposure(&p));
             s.preview.set_frame(frame);
             s.scene_key = scene_key(&p);
         }
+        s.preview.set_exposure(p.exposure_ev.exp2());
         let img = s.preview.render(&p).0;
         to_rgba(img, out)?;
         Ok(t.elapsed().as_micros() as i64)

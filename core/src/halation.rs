@@ -63,11 +63,18 @@ pub fn field(ws: &Image, radius: f32) -> Vec<f32> {
 
 /// Adds a `field` from [`field`] to `ws` with the strengths in `p`.
 pub fn combine(ws: &Image, field: &[f32], p: &Params) -> Image {
+    combine_scaled(ws, field, p, 1.0)
+}
+
+/// [`combine`] for the frame scaled by `gain`. The field is linear in the frame (a blur of its
+/// positive part), so a frame that only changed exposure reuses the field of the original.
+pub fn combine_scaled(ws: &Image, field: &[f32], p: &Params, gain: f32) -> Image {
     let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
     let mut out = ws.clone();
     update_px::<3, _>(&mut out.data, |i, px| {
         for c in 0..3 {
-            px[c] = (px[c] + a[c] * field[i * 3 + c]) / (1.0 + a[c]);
+            let v = (px[c] + a[c] * field[i * 3 + c]) / (1.0 + a[c]);
+            px[c] = if gain == 1.0 { v } else { gain * v };
         }
     });
     out

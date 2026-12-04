@@ -24,6 +24,9 @@ fn main() -> std::io::Result<()> {
     let long: usize = args.get(4).map_or(Ok(1920), |s| s.parse()).unwrap_or(1920);
     let img = npy::read(&args[1])?;
     let lut = Lut3D::load(&args[2])?;
+    let lut2 = lut.clone();
+    let full_long = img.width.max(img.height);
+    let base_params = base.clone();
 
     let t = Instant::now();
     let mut pv = Preview::new(&img, long, lut);
@@ -79,5 +82,37 @@ fn main() -> std::io::Result<()> {
             times[5]
         );
     }
+
+    // Exposure: a new scaled frame (every step runs) against the gain on the kept frame.
+    let base = pv.frame().clone();
+    let mut p = Params::default();
+    p.clone_from(&base_params);
+    let (mut t_frame, mut t_gain, mut diff) = (Vec::new(), Vec::new(), 0f32);
+    for i in 0..6 {
+        let g = if i % 2 == 0 { 1.5f32 } else { 1.0 };
+        let mut scaled = base.clone();
+        scaled.data.iter_mut().for_each(|v| *v *= g);
+        let mut other = Preview::from_frame(base.clone(), full_long, lut2.clone());
+        other.render(&p);
+        let t = Instant::now();
+        other.set_frame(scaled);
+        let a = other.render(&p).0.clone();
+        t_frame.push(ms(t));
+        let t = Instant::now();
+        pv.set_exposure(g);
+        let b = pv.render(&p).0;
+        t_gain.push(ms(t));
+        diff = a
+            .data
+            .iter()
+            .zip(&b.data)
+            .fold(diff, |m, (x, y)| m.max((x - y).abs()));
+    }
+    t_frame.sort_by(f64::total_cmp);
+    t_gain.sort_by(f64::total_cmp);
+    println!(
+        "exposure: new frame median {:.1} ms, gain on kept frame {:.1} ms, max difference {diff:.2e}",
+        t_frame[3], t_gain[3]
+    );
     Ok(())
 }

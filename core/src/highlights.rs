@@ -77,38 +77,67 @@ fn middle(v: [f32; 3]) -> f32 {
     v[0].min(v[1]).max(v[0].max(v[1]).min(v[2]))
 }
 
+fn luminance(ws: &Image) -> (Vec<f32>, Vec<f32>) {
+    let y = map_px::<3, 1, _>(&ws.data, |_, v| [dot(v, ACESCG_Y)]);
+    let log_y = map_px::<1, 1, _>(&y, |_, [v]| [(v.max(FLOOR) / SCENE_GREY).log2()]);
+    (y, log_y)
+}
+
+fn base_of(log_y: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
+    let edge = p.highlight_compress_edge;
+    guided_base(log_y, w, h, p.highlight_compress_radius, edge * edge)
+}
+
+/// The smooth base (log2 luminance over mid grey) that `compress` works on. It reads only the
+/// frame, `highlight_compress_radius` and `highlight_compress_edge`. Scaling the frame by g
+/// shifts it by log2(g): the guided filter keeps a constant offset (the mean moves with it,
+/// the variance does not), so the base can be kept while exposure changes.
+pub fn base(ws: &Image, p: &Params) -> Vec<f32> {
+    let (y, log_y) = luminance(ws);
+    let b = base_of(&log_y, ws.width, ws.height, p);
+    buf::give(log_y);
+    buf::give(y);
+    b
+}
+
 pub fn compress(ws: &Image, p: &Params) -> Image {
+    compress_with(ws, p, None)
+}
+
+/// [`compress`] with a kept [`base`] of this frame at another exposure and the EV from that
+/// exposure to this one.
+pub fn compress_with(ws: &Image, p: &Params, kept: Option<(&[f32], f32)>) -> Image {
     if p.highlight_compress <= 0.0 {
         return ws.clone();
     }
-    let y = map_px::<3, 1, _>(&ws.data, |_, v| [dot(v, ACESCG_Y)]);
-    let log_y = map_px::<1, 1, _>(&y, |_, [v]| [(v.max(FLOOR) / SCENE_GREY).log2()]);
+    let (y, log_y) = luminance(ws);
     if log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= p.highlight_compress_ev {
+        buf::give(log_y);
+        buf::give(y);
         return ws.clone();
     }
-    let edge = p.highlight_compress_edge;
-    let base = guided_base(
-        &log_y,
-        ws.width,
-        ws.height,
-        p.highlight_compress_radius,
-        edge * edge,
-    );
+    let own = kept
+        .is_none()
+        .then(|| base_of(&log_y, ws.width, ws.height, p));
+    let (base, shift) = kept.unwrap_or_else(|| (own.as_deref().unwrap(), 0.0));
     let top = channel_max(&ws.data);
     let inv = top.map(|t| 1.0 / t.max(FLOOR));
     let mut out = ws.clone();
     update_px::<3, _>(&mut out.data, |i, o| {
-        let mut delta = compression_ev(base[i], p);
+        let base_i = base[i] + shift;
+        let mut delta = compression_ev(base_i, p);
         let squeezed = (delta * -0.5).clamp(0.0, 1.0);
         let near = middle([o[0] * inv[0], o[1] * inv[1], o[2] * inv[2]]);
         let cw = smoothstep(0.75, 0.95, near) * squeezed;
         if p.highlight_detail > 0.0 {
-            delta += p.highlight_detail * squeezed * (log_y[i] - base[i]);
+            delta += p.highlight_detail * squeezed * (log_y[i] - base_i);
         }
         let gain = delta.exp2();
         *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
     });
-    buf::give(base);
+    if let Some(b) = own {
+        buf::give(b);
+    }
     buf::give(log_y);
     buf::give(y);
     out
@@ -117,6 +146,28 @@ pub fn compress(ws: &Image, p: &Params) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_base_follows_exposure() {
+        let p = Params {
+            highlight_compress: 1.0,
+            highlight_headroom_ev: 0.5,
+            highlight_detail: 2.0,
+            ..Params::default()
+        };
+        let data: Vec<f32> = (0..64 * 48 * 3)
+            .map(|i| 0.05 + ((i * 7919) % 1000) as f32 / 40.0)
+            .collect();
+        let img = Image::from_vec(64, 48, data);
+        let kept = base(&img, &p);
+        let mut brighter = img.clone();
+        brighter.data.iter_mut().for_each(|v| *v *= 1.7);
+        let direct = compress(&brighter, &p);
+        let reused = compress_with(&brighter, &p, Some((&kept, 1.7f32.log2())));
+        for (a, b) in direct.data.iter().zip(&reused.data) {
+            assert!((a - b).abs() <= 1e-4 * a.abs().max(1.0), "{a} {b}");
+        }
+    }
 
     #[test]
     fn dark_frame_is_untouched_and_bright_region_comes_down() {

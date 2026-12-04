@@ -152,6 +152,12 @@ pub struct Preview {
     ws: Image,
     full_long: usize,
     seed: u64,
+    /// exposure gain applied on top of `ws`
+    exposure: f32,
+    /// counts frame replacements, to know when a kept highlight base is stale
+    frame_id: u32,
+    /// highlight base, the key it was made for, and the exposure it was made at
+    highlight_base: Option<(Vec<f32>, Vec<f32>, f32)>,
     grain_gain: Option<(f32, f32)>,
     lut: Lut3D,
     keys: [Option<Vec<f32>>; 9],
@@ -177,6 +183,9 @@ impl Preview {
             seed: grain::seed(&ws),
             ws,
             full_long,
+            exposure: 1.0,
+            frame_id: 0,
+            highlight_base: None,
             grain_gain: None,
             lut,
             keys: Default::default(),
@@ -203,12 +212,27 @@ impl Preview {
         self
     }
 
+    /// Scales the frame by `gain` for the next renders. Cheaper than `set_frame` with a scaled
+    /// copy: the halation field is reused, since it scales with the frame.
+    pub fn set_exposure(&mut self, gain: f32) {
+        self.exposure = gain;
+    }
+
+    fn key(&self, p: &Params, step: usize) -> Vec<f32> {
+        let mut k = step_key(p, step);
+        if step == 1 {
+            k.push(self.exposure);
+        }
+        k
+    }
+
     /// Replaces the reduced frame (same size, new exposure or white balance): every step runs
     /// again on the next render, with the grain pattern kept.
     pub fn set_frame(&mut self, ws: Image) {
         assert_eq!((ws.width, ws.height), (self.ws.width, self.ws.height));
         self.ws = ws;
         self.keys = Default::default();
+        self.frame_id += 1;
     }
 
     /// Grain on the reduced frame is drawn weaker by this factor, so it looks as the full
@@ -231,7 +255,7 @@ impl Preview {
     pub fn render(&mut self, p: &Params) -> (&Image, usize) {
         let mut ran = [false; STEPS.len()];
         for s in 0..STEPS.len() {
-            ran[s] = self.keys[s].as_deref() != Some(&step_key(p, s)[..])
+            ran[s] = self.keys[s].as_deref() != Some(&self.key(p, s)[..])
                 || STEP_INPUTS[s].iter().any(|&d| ran[d]);
         }
         let first = ran.iter().position(|&r| r).unwrap_or(STEPS.len());
@@ -246,14 +270,44 @@ impl Preview {
                         .then(|| halation::field(&self.ws, p.halation_radius));
                 }
                 1 => {
+                    let g = self.exposure;
                     self.halation = Some(match &self.halation_field {
-                        Some(f) => halation::combine(&self.ws, f, p),
-                        None => self.ws.clone(),
+                        Some(f) => halation::combine_scaled(&self.ws, f, p, g),
+                        None => {
+                            let mut out = self.ws.clone();
+                            if g != 1.0 {
+                                crate::parallel::update_px::<3, _>(&mut out.data, |_, px| {
+                                    px.iter_mut().for_each(|v| *v *= g)
+                                });
+                            }
+                            out
+                        }
                     });
                 }
                 2 => {
                     let input = self.halation.as_ref().unwrap();
-                    self.highlights = Some(highlights::compress(input, p));
+                    // the base depends on the halation result up to its exposure gain
+                    let mut key = step_key(p, 0);
+                    key.extend(step_key(p, 1));
+                    key.extend([
+                        p.highlight_compress_radius,
+                        p.highlight_compress_edge,
+                        self.frame_id as f32,
+                    ]);
+                    let fresh = matches!(&self.highlight_base, Some((_, k, _)) if *k == key);
+                    if p.highlight_compress > 0.0 && !fresh {
+                        if let Some((b, _, _)) = self.highlight_base.take() {
+                            crate::buf::give(b);
+                        }
+                        let b = highlights::base(input, p);
+                        self.highlight_base = Some((b, key, self.exposure));
+                    }
+                    let kept = self
+                        .highlight_base
+                        .as_ref()
+                        .filter(|_| p.highlight_compress > 0.0)
+                        .map(|(b, _, g0)| (&b[..], (self.exposure / g0).log2()));
+                    self.highlights = Some(highlights::compress_with(input, p, kept));
                 }
                 3 => {
                     let input = self.highlights.as_ref().unwrap();
@@ -305,7 +359,7 @@ impl Preview {
                     });
                 }
             }
-            self.keys[step] = Some(step_key(p, step));
+            self.keys[step] = Some(self.key(p, step));
         }
         (self.grain.as_ref().unwrap(), first)
     }
