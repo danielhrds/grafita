@@ -1,6 +1,6 @@
 # inspo for Android
 
-Opens an Expert RAW DNG, shows the film render as a live preview with sliders, and exports a
+Opens a Galaxy DNG (Expert RAW or Pro mode), shows the film render as a live preview with sliders, and exports a
 full-resolution JPEG to `Pictures/inspo`. All image work runs in the Rust core
 (`../core`) through `native/`, a small JNI library built for arm64 phones.
 

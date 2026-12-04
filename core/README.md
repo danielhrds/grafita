@@ -17,8 +17,8 @@ used (largest difference in float and in 8-bit output).
 | whole film render | `pipeline` | 8-bit 1 level in under 0.01 % of pixels without grain |
 
 Input comes straight from the DNG: `dng` reads the TIFF structure and the colour, crop and
-opcode tags of LinearRaw files and decodes their JPEG XL image data (pixel-identical to the
-reference reader on lossless files); `scene` turns the samples into upright, exposed ACEScg with
+opcode tags of LinearRaw files and decodes their image data, JPEG XL (Expert RAW) or lossless
+JPEG (Pro mode, `ljpeg`), pixel-identical to the reference reader on lossless files; `scene` turns the samples into upright, exposed ACEScg with
 the DNG colour model (interpolated ForwardMatrix, AsShotNeutral white), the white balance
 controls, automatic exposure and hot pixel repair on long exposures (relative difference to the
 reference under 4e-4, same exposure and same hot pixels). The grain of a photo opened from its file is seeded
@@ -59,4 +59,5 @@ cargo build --release --target aarch64-linux-android   # needs the Android NDK l
   (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
 - `inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
 
-One dependency, `jxl-oxide`, for JPEG XL; everything else is the standard library.
+One dependency, `jxl-oxide`, for JPEG XL; everything else, lossless JPEG included, is the
+standard library.
