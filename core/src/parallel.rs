@@ -10,14 +10,41 @@ use std::thread;
 /// Elements below which a pass runs on the calling thread.
 const MIN_PART: usize = 16 * 1024;
 
-/// Number of worker threads: all available cores.
+/// Number of worker threads: all cores of the device.
+///
+/// The pool is sized once, so it cannot follow `available_parallelism`, which reads the
+/// calling thread's current CPU affinity: Android keeps an app that is still starting in a
+/// group of a few small cores and moves it to all cores once it is in front, and a pool sized
+/// in the first moment would stay at half the cores for the life of the process.
 pub fn threads() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
-        thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
+        let affinity = thread::available_parallelism().map_or(1, |n| n.get());
+        affinity.max(possible_cpus().unwrap_or(0))
     })
+}
+
+/// Cores the kernel can bring online (`/sys/devices/system/cpu/possible`, e.g. "0-7").
+fn possible_cpus() -> Option<usize> {
+    if !cfg!(any(target_os = "android", target_os = "linux")) {
+        return None;
+    }
+    let text = std::fs::read_to_string("/sys/devices/system/cpu/possible").ok()?;
+    parse_cpu_list(&text)
+}
+
+fn parse_cpu_list(text: &str) -> Option<usize> {
+    let mut n = 0;
+    for part in text.trim().split(',') {
+        n += match part.split_once('-') {
+            Some((a, b)) => b.trim().parse::<usize>().ok()? + 1 - a.trim().parse::<usize>().ok()?,
+            None => {
+                part.trim().parse::<usize>().ok()?;
+                1
+            }
+        };
+    }
+    (n > 0).then_some(n)
 }
 
 type Task = *const (dyn Fn(usize) + Sync);
@@ -220,6 +247,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_lists_are_counted() {
+        assert_eq!(
+            parse_cpu_list(
+                "0-7
+"
+            ),
+            Some(8)
+        );
+        assert_eq!(parse_cpu_list("0-3,6,8-9"), Some(7));
+        assert_eq!(parse_cpu_list(""), None);
+    }
 
     #[test]
     fn chunks_cover_everything_once_and_nesting_works() {
