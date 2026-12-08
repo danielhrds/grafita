@@ -8,7 +8,7 @@ use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
 use crate::resample::{Filter, resize_ch_mapped};
-use crate::{finish, grain, halation, highlights, lights};
+use crate::{finish, grain, halation, highlights, lights, vibrance};
 
 fn clip(img: &mut Image) {
     img.data.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
@@ -33,6 +33,12 @@ pub fn render_timed(
     lap("halation", timings);
     let ws = highlights::compress(&ws, p);
     lap("highlights", timings);
+    let ws = if vibrance::active(p) {
+        vibrance::apply(&ws, p)
+    } else {
+        ws
+    };
+    lap("vibrance", timings);
     let mut out = lut.apply(&ws);
     clip(&mut out);
     lap("table", timings);
@@ -110,7 +116,7 @@ pub const STEPS: [&str; 9] = [
     "halation field",
     "halation",
     "highlights",
-    "table and scene analysis",
+    "vibrance, table and scene analysis",
     "lights",
     "soften blur",
     "finish",
@@ -134,7 +140,11 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             p.highlight_compress_edge,
             p.highlight_detail,
         ],
-        3 => vec![on(lights::active(p))],
+        3 => vec![
+            on(lights::active(p)),
+            p.chroma_vibrance,
+            p.chroma_vibrance_cast,
+        ],
         4 => vec![
             p.light_hue_keep,
             p.light_chroma,
@@ -184,6 +194,8 @@ pub struct Preview {
     halation_field: Option<Vec<f32>>,
     halation: Option<Image>,
     highlights: Option<Image>,
+    /// the highlights result with vibrance, when vibrance is on
+    vibrant: Option<Image>,
     table: Option<(Image, Option<lights::Analysis>)>,
     lights: Option<Image>,
     soften: Option<Option<Vec<f32>>>,
@@ -212,6 +224,7 @@ impl Preview {
             halation_field: None,
             halation: None,
             highlights: None,
+            vibrant: None,
             table: None,
             lights: None,
             soften: None,
@@ -329,7 +342,9 @@ impl Preview {
                     self.highlights = Some(highlights::compress_with(input, p, kept));
                 }
                 3 => {
-                    let input = self.highlights.as_ref().unwrap();
+                    self.vibrant = vibrance::active(p)
+                        .then(|| vibrance::apply(self.highlights.as_ref().unwrap(), p));
+                    let input = self.vibrant.as_ref().or(self.highlights.as_ref()).unwrap();
                     let mut out = self.lut.apply(input);
                     clip(&mut out);
                     let an = lights::active(p).then(|| lights::Analysis::new(input));
@@ -337,7 +352,7 @@ impl Preview {
                 }
                 4 => {
                     let (out, an) = self.table.as_ref().unwrap();
-                    let ws = self.highlights.as_ref().unwrap();
+                    let ws = self.vibrant.as_ref().or(self.highlights.as_ref()).unwrap();
                     self.lights = Some(match an {
                         Some(an) => {
                             let mut res = lights::restore_with(out, ws, an, p, &self.lut);
@@ -440,6 +455,8 @@ mod tests {
             (3, 0.7),
             (4, 2.0),
             (5, 2.0),
+            (6, 1.2),
+            (7, 0.9),
         ] {
             match step {
                 0 => {}
@@ -450,7 +467,9 @@ mod tests {
                     pv.set_frame(frame(base));
                 }
                 4 => p.light_chroma = 1.0,
-                _ => p.highlight_compress_radius = 0.05,
+                5 => p.highlight_compress_radius = 0.05,
+                6 => p.chroma_vibrance = 1.5,
+                _ => p.chroma_vibrance_cast = 0.5,
             }
             pv.set_exposure(gain);
             check(&mut pv, &p, base, gain);

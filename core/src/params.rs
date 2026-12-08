@@ -111,6 +111,8 @@ params! {
     light_lift: 0.0, 0.0, 1.0, "", Lights;
     light_red_hue: 0.0, -20.0, 20.0, "deg", Lights;
     light_floor: 0.0, 0.0, 1.0, "", Lights;
+    chroma_vibrance: 0.0, 0.0, 2.0, "", Lights;
+    chroma_vibrance_cast: 1.0, 0.0, 1.0, "", Lights;
     finish_mid_darken: 0.0, 0.0, 0.5, "", Finish;
     finish_contrast: 0.0, -2.0, 2.0, "", Finish;
     finish_pivot: 0.35, 0.1, 0.7, "", Finish;
@@ -218,7 +220,9 @@ mod tests {
         let keys: std::collections::HashSet<_> = SPECS.iter().map(|s| s.key).collect();
         assert_eq!(keys.len(), SPECS.len());
         assert_eq!(specs_text().lines().count(), SPECS.len());
-        assert!(specs_text().starts_with("exposure_ev light -3 3 0 ev live
-"));
+        assert!(specs_text().starts_with(
+            "exposure_ev light -3 3 0 ev live
+"
+        ));
     }
 }
