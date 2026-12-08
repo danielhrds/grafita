@@ -387,11 +387,36 @@ fn percentile(sorted: &[f32], q: f64) -> f64 {
     a + (b - a) * f
 }
 
+/// The brightness of a frame that the automatic exposure aims from: mean log2 luminance and
+/// log2 of the 99th percentile. No parameter changes them, so they are measured once per photo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExposureStats {
+    pub log_avg: f64,
+    pub high: f64,
+}
+
+impl ExposureStats {
+    /// Exposure correction in EV on top of BaselineExposure.
+    pub fn auto_ev(&self, p: &Params) -> f64 {
+        if p.auto_exposure == 0.0 {
+            return 0.0;
+        }
+        let hw = p.auto_highlight_weight as f64;
+        let anchor = 2f64.powf((1.0 - hw) * self.log_avg + hw * self.high);
+        let raw = (p.auto_key as f64 / anchor).log2();
+        raw.clamp(-(p.auto_max_cut_ev as f64), p.auto_max_boost_ev as f64) * p.auto_exposure as f64
+    }
+}
+
 /// Exposure correction in EV on top of BaselineExposure (already scaled by its strength).
 pub fn auto_exposure(lin: &Image, y_row: [f64; 3], baseline: f64, p: &Params) -> f64 {
     if p.auto_exposure == 0.0 {
         return 0.0;
     }
+    exposure_stats(lin, y_row, baseline).auto_ev(p)
+}
+
+pub fn exposure_stats(lin: &Image, y_row: [f64; 3], baseline: f64) -> ExposureStats {
     let small = bin_pixels(lin, (lin.width / STAT_WIDTH).max(1));
     let yr = y_row.map(|v| v as f32);
     let b = baseline as f32;
@@ -405,10 +430,7 @@ pub fn auto_exposure(lin: &Image, y_row: [f64; 3], baseline: f64, p: &Params) ->
     let log_avg = y.iter().map(|&v| v.log2() as f64).sum::<f64>() / y.len() as f64;
     y.sort_unstable_by(f32::total_cmp);
     let high = percentile(&y, 99.0).log2();
-    let hw = p.auto_highlight_weight as f64;
-    let anchor = 2f64.powf((1.0 - hw) * log_avg + hw * high);
-    let raw = (p.auto_key as f64 / anchor).log2();
-    raw.clamp(-(p.auto_max_cut_ev as f64), p.auto_max_boost_ev as f64) * p.auto_exposure as f64
+    ExposureStats { log_avg, high }
 }
 
 fn median(v: &mut [f32]) -> f32 {
@@ -637,6 +659,12 @@ pub fn auto_ev(lin: &Image, md: &Metadata, p: &Params) -> f64 {
     auto_exposure(lin, camera.matrix[1], 2f64.powf(md.baseline_exposure), p)
 }
 
+/// What [`auto_ev`] measures in the frame, for computing it again as `auto_*` parameters move.
+pub fn measure_exposure(lin: &Image, md: &Metadata) -> ExposureStats {
+    let camera = camera_to_xyz(md);
+    exposure_stats(lin, camera.matrix[1], 2f64.powf(md.baseline_exposure))
+}
+
 /// Camera RGB to exposed ACEScg, given the automatic exposure; also returns the gain.
 pub fn scene_matrix(md: &Metadata, p: &Params, auto_ev: f64) -> (M64, Camera, f64) {
     let (m, camera) = camera_to_acescg(md, p);
@@ -684,6 +712,22 @@ mod tests {
         }
         let b = bradford(D50_XY, D50_XY);
         assert!((b[0][0] - 1.0).abs() < 1e-12 && b[0][1].abs() < 1e-12);
+    }
+
+    #[test]
+    fn measured_exposure_gives_the_same_correction_for_any_auto_parameters() {
+        let (w, h) = (300, 200);
+        let data = (0..w * h * 3).map(|i| ((i * 7919 % 1000) as f32 / 1000.0).powi(3)).collect();
+        let lin = Image::from_vec(w, h, data);
+        let (y_row, baseline) = ([0.3, 0.6, 0.1], 1.4);
+        let stats = exposure_stats(&lin, y_row, baseline);
+        let mut p = Params::default();
+        for (key, v) in [("auto_key", 0.9), ("auto_highlight_weight", 0.2), ("auto_max_boost_ev", 0.5),
+            ("auto_max_cut_ev", 0.1), ("auto_exposure", 0.5), ("auto_exposure", 0.0)]
+        {
+            p.apply(&format!("{key} = {v}")).unwrap();
+            assert_eq!(stats.auto_ev(&p), auto_exposure(&lin, y_row, baseline, &p), "{key}");
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ impl Stage {
 }
 
 /// What a parameter is, for tools that edit it: its range, default, unit and step. `at_open`
-/// marks parameters read only when a photo is opened (exposure measurement, hot pixels).
+/// marks parameters read only when a photo is opened (hot pixel repair).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
     pub key: &'static str,
@@ -83,11 +83,11 @@ macro_rules! params {
 // side (fraction of the long side), px4k (pixels on a 4000 px long side), "" (plain number).
 params! {
     exposure_ev: 0.0, -3.0, 3.0, "ev", Light;
-    auto_exposure: 1.0, 0.0, 1.0, "", Light, open;
-    auto_key: 0.59, 0.2, 1.2, "", Light, open;
-    auto_highlight_weight: 0.7, 0.0, 1.0, "", Light, open;
-    auto_max_boost_ev: 3.0, 0.0, 6.0, "ev", Light, open;
-    auto_max_cut_ev: 3.0, 0.0, 6.0, "ev", Light, open;
+    auto_exposure: 1.0, 0.0, 1.0, "", Light;
+    auto_key: 0.59, 0.2, 1.2, "", Light;
+    auto_highlight_weight: 0.7, 0.0, 1.0, "", Light;
+    auto_max_boost_ev: 3.0, 0.0, 6.0, "ev", Light;
+    auto_max_cut_ev: 3.0, 0.0, 6.0, "ev", Light;
     hot_pixel_sigma: 40.0, 0.0, 100.0, "", Light, open;
     hot_pixel_ratio: 8.0, 2.0, 20.0, "x", Light, open;
     hot_pixel_min_exposure_s: 1.0, 0.0, 30.0, "s", Light, open;
