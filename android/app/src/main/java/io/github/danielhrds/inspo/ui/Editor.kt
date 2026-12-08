@@ -635,68 +635,76 @@ private fun Fullscreen(
     val scope = rememberCoroutineScope()
     var pressJob by remember { mutableStateOf<Job?>(null) }
     val shown = if (holding) Version.Original else version
-    Box(
-        Modifier.fillMaxSize().background(Palette.surface).pointerInput(Unit) {
-            detectTapGestures(
-                onTap = { if (zoom.zoomed) zoom.reset() },
-                onPress = {
-                    // holding shows the original, unless it is a pinch; only the button closes
-                    pressJob = scope.launch { delay(250); if (!zoom.pinching && !zoom.zoomed) onHold(true) }
-                    tryAwaitRelease()
-                    pressJob?.cancel()
-                    onHold(false)
-                },
-            )
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (bmp != null) {
-            Image(croppedPainter(bmp, n, crop), "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.FillWidth)
-        }
-        if (!zoom.zoomed) Column(
-            Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Segmented(listOf("Original", "Filme", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
-            val hint = when {
-                loading -> "Carregando…"
-                holding -> "Segurando: original. Solte para voltar."
-                shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
-                shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
-                shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
-                else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
-            }
-            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xD9FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                Txt(hint, Ty.helper, color = Palette.inkSoft)
-            }
-        }
-        if (!zoom.zoomed) Column(
-            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // tools that act on the whole photo
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Chip(
-                    if (crop.isFull) "Cortar" else "Cortada", onCrop,
-                    background = if (crop.isFull) Color(0xF0F4F3F8) else Palette.accentSoft,
-                    color = if (crop.isFull) Palette.ink else Palette.accentDeep,
-                    leading = { Icon(Icons.crop, if (crop.isFull) Palette.ink else Palette.accentDeep, size = 18.dp) },
+    Column(Modifier.fillMaxSize().background(Palette.surface)) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clipToBounds().pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { if (zoom.zoomed) zoom.reset() },
+                    onPress = {
+                        // holding shows the original, unless it is a pinch
+                        pressJob = scope.launch { delay(250); if (!zoom.pinching && !zoom.zoomed) onHold(true) }
+                        tryAwaitRelease()
+                        pressJob?.cancel()
+                        onHold(false)
+                    },
                 )
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bmp != null) {
+                Image(croppedPainter(bmp, n, crop), "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.Fit)
             }
-            Row(
-                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xF0F4F3F8)).tap(onClick = onClose)
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (!zoom.zoomed) Column(
+                Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.up, Palette.ink, size = 16.dp)
-                Txt("Mostrar os controles", Ty.labelStrong, maxLines = 1)
+                Segmented(listOf("Original", "Filme", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
+                val hint = when {
+                    loading -> "Carregando…"
+                    holding -> "Segurando: original. Solte para voltar."
+                    shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
+                    shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
+                    shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
+                    else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
+                }
+                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xD9FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                    Txt(hint, Ty.helper, color = Palette.inkSoft)
+                }
             }
+        }
+        // tools that act on the whole photo, apart from it; the way back to the controls at the end
+        Row(
+            Modifier.fillMaxWidth()
+                .shadow(16.dp, ambientColor = Color(0x2216141F))
+                .background(Palette.surface)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ToolButton(Icons.crop, if (crop.isFull) "Cortar" else "Cortada", onCrop, active = !crop.isFull)
+            Spacer(Modifier.weight(1f))
+            ToolButton(Icons.up, "Controles", onClose)
         }
     }
 }
+
+/** An icon over its name, for the compare screen's bottom bar. */
+@Composable
+private fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
+    val tint = if (active) Palette.accentDeep else Palette.ink
+    Column(
+        Modifier.widthIn(min = 72.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (active) Palette.accentSoft else Color.Transparent)
+            .tap(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, tint, size = 22.dp)
+        Txt(label, Ty.tag, color = tint, maxLines = 1)
+    }
+}
+
 
 /** The kept part of `bmp`, drawn from the bitmap itself without a copy. */
 @Composable
