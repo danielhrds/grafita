@@ -26,6 +26,7 @@ val BENCHMARK_MOVES = mapOf(
     "exposure_ev" to 0.5f,
     "highlight_detail" to -1f,
     "light_chroma" to 0.2f,
+    "chroma_vibrance" to 1f,
     "finish_saturation" to 0.1f,
     "grain_amount" to 0.015f,
 )

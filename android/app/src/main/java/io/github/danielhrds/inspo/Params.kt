@@ -53,7 +53,7 @@ val STAGES = listOf(
 /** The basic controls, by section. */
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_mid_darken"),
-    "Cor" to listOf("light_chroma", "finish_saturation"),
+    "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation"),
     "Filme" to listOf("halation_amount", "finish_soften", "grain_amount"),
 )
 
@@ -203,6 +203,14 @@ private val PARAM_TEXT = mapOf(
         "Garante que uma luz colorida saia com pelo menos esta fração da cor que tinha na cena, para não desbotar.",
         "Luzes coloridas nunca desbotam.",
         "O filme pode desbotar luzes muito saturadas. Em 0, sem garantia."),
+    "chroma_vibrance" to ParamText("Vibração",
+        "Mais cor nas cores fracas da foto, como o reflexo de uma luz numa parede ou no chão, quase sem mexer nas cores já fortes. A cor da luz que cobre a cena inteira não é reforçada.",
+        "Reflexos e cores fracas mais coloridos; mais contaminação de cor local.",
+        "Em 0, sem efeito."),
+    "chroma_vibrance_cast" to ParamText("Vibração: ignorar a cor da cena",
+        "Em 1, a vibração mede as cores a partir da cor geral da luz da cena e só reforça o que difere dela. Em 0, mede a partir do cinza e reforça também a cor geral (uma cena amarelada fica mais amarela).",
+        "Só as cores diferentes da luz da cena ganham cor.",
+        "A cor geral da cena também ganha cor."),
     "finish_mid_darken" to ParamText("Meios-tons",
         "Escurece os tons médios, sem mexer no preto nem no branco. Dá densidade de filme.",
         "Meios-tons mais densos e escuros.",
@@ -284,6 +292,8 @@ private val PARAM_EXAMPLE = mapOf(
     "light_lift" to "LEDs vermelhos que parecem escuros e pesados: suba um pouco. A diferença costuma ser sutil.",
     "light_red_hue" to "Lanternas traseiras de carro que saíram rosadas: mova este controle até elas voltarem ao vermelho.",
     "light_floor" to "Um neon roxo que saiu quase cinza: suba para ele manter boa parte da cor que tinha.",
+    "chroma_vibrance" to "Rua à noite com uma lanterna vermelha refletida no asfalto: subir deixa o reflexo vermelho mais visível, sem saturar a lanterna nem a pele.",
+    "chroma_vibrance_cast" to "Rua toda amarela de poste em que a vibração deixou tudo mais amarelo: deixe em 1.",
     "finish_mid_darken" to "Foto noturna que parece lavada e sem peso: suba um pouco para os tons médios ficarem mais densos.",
     "finish_contrast" to "Dia nublado sem vida: suba. Foto noturna com contraste duro demais: desça.",
     "finish_pivot" to "Para dar contraste sem fechar as sombras de uma cena escura, desça um pouco o centro.",
