@@ -4,7 +4,7 @@ import numpy as np
 
 from inspo.color.spaces import linear_to_oklab, srgb_eotf, srgb_oetf
 from inspo.render.exposure import median_lightness, phone_exposure_ev
-from inspo.render.finish import finish, mid_darken_shape, s_curve
+from inspo.render.finish import finish, levels, mid_darken_shape, s_curve
 from inspo.render.params import SPECS, RenderParams
 
 
@@ -110,3 +110,17 @@ def test_contrast_in_finish_keeps_pivot_grey_and_chroma():
     assert lab1[:, 8:16, 0].mean() < lab0[:, 8:16, 0].mean() - 0.02
     assert lab1[:, 16:, 0].mean() > lab0[:, 16:, 0].mean() + 0.02
     np.testing.assert_allclose(lab1[..., 1:], lab0[..., 1:], atol=3e-3)
+
+
+def test_levels_crush_and_lift_the_ends():
+    assert levels(np.float32(0.15), -0.4, 0.0) == 0.0
+    assert abs(levels(np.float32(0.0), 0.4, 0.0) - 0.4) < 1e-6
+    assert abs(levels(np.float32(1.0), -0.4, 0.0) - 1.0) < 1e-6
+    assert levels(np.float32(0.9), 0.0, 0.3) == 1.0
+    assert abs(levels(np.float32(1.0), 0.0, -0.3) - 0.7) < 1e-6
+
+
+def test_crushed_blacks_lose_their_colour():
+    img = np.full((4, 4, 3), [0.08, 0.03, 0.02], np.float32)
+    out = finish(img, replace(RenderParams(), finish_blacks=-0.4))
+    assert out.max() < 1e-3

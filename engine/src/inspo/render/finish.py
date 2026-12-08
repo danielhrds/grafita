@@ -19,6 +19,9 @@ grain. All work in Oklab of the output space and are off at their defaults.
 - ``finish_shadows``: adds s * S(L) to lightness, S(L) = L (1 - L)^3.5 scaled to peak at 1
   (L 0.22): shadows open (s > 0) or close (s < 0) while black and white stay. Applied after
   ``finish_mid_darken`` and before the contrast curve.
+- ``finish_blacks`` and ``finish_whites``: levels on lightness, L + b (1 - L)^3 + w L^2 clipped to
+  0..1, after ``finish_shadows``. Negative blacks crush the darkest tones to black (their chroma
+  falls with L); positive whites clip the brightest to white.
 - ``finish_hue``: turns Oklab (a, b) by this many degrees; neutrals stay.
 - ``finish_saturation``: scales Oklab (a, b).
 - ``finish_soften``: takes away this share of the detail finer than ``finish_soften_radius``
@@ -51,6 +54,12 @@ def shadows_shape(lum: np.ndarray) -> np.ndarray:
     return (_SH_NORM * t * (1.0 - t) ** _SH_B).astype(np.float32)
 
 
+def levels(lum: np.ndarray, blacks: float, whites: float) -> np.ndarray:
+    t = np.clip(lum, 0.0, 1.0)
+    out = t + np.float32(blacks) * (1.0 - t) ** 3 + np.float32(whites) * t * t
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
 def _tone_active(params) -> bool:
     return (
         params.finish_mid_darken > 0.0
@@ -59,6 +68,8 @@ def _tone_active(params) -> bool:
         or params.finish_shadow_warmth != 0.0
         or params.finish_shadow_tint != 0.0
         or params.finish_shadows != 0.0
+        or params.finish_blacks != 0.0
+        or params.finish_whites != 0.0
         or params.finish_hue != 0.0
         or params.finish_saturation != 1.0
     )
@@ -117,6 +128,13 @@ def finish(img: np.ndarray, params) -> np.ndarray:
             lab[..., 0] = lum - np.float32(params.finish_mid_darken) * mid_darken_shape(lum)
         if params.finish_shadows != 0.0:
             lab[..., 0] += np.float32(params.finish_shadows) * shadows_shape(lab[..., 0])
+        if params.finish_blacks != 0.0 or params.finish_whites != 0.0:
+            before = lab[..., 0].copy()
+            after = levels(before, params.finish_blacks, params.finish_whites)
+            fall = (after < before) & (before > 0.0)
+            scale = np.where(fall, after / np.maximum(before, 1e-9), 1.0).astype(np.float32)
+            lab[..., 1:] *= scale[..., None]
+            lab[..., 0] = after
         if params.finish_contrast != 0.0:
             lab[..., 0] = s_curve(lab[..., 0], params.finish_contrast, params.finish_pivot)
         lin = oklab_to_linear(lab, params.output_space)

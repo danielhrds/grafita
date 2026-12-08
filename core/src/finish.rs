@@ -30,6 +30,15 @@ fn shadows_shape(l: f32) -> f32 {
     norm * t * (1.0 - t).powf(SH_B)
 }
 
+/// Black and white levels on lightness: blacks add b (1 - L)^3, whites add w L^2; the
+/// result is clipped to 0..1, so negative blacks crush the darkest tones to black and positive
+/// whites clip the brightest to white.
+#[inline(always)]
+pub fn levels(l: f32, blacks: f32, whites: f32) -> f32 {
+    let t = l.clamp(0.0, 1.0);
+    (t + blacks * (1.0 - t).powi(3) + whites * t * t).clamp(0.0, 1.0)
+}
+
 fn mid_norm() -> f32 {
     let peak = MID_C as f64 / (MID_C as f64 + MID_B as f64);
     (1.0 / (peak.powf(MID_C as f64) * (1.0 - peak).powf(MID_B as f64))) as f32
@@ -53,6 +62,8 @@ fn tone_active(p: &Params) -> bool {
         || p.finish_shadow_warmth != 0.0
         || p.finish_shadow_tint != 0.0
         || p.finish_shadows != 0.0
+        || p.finish_blacks != 0.0
+        || p.finish_whites != 0.0
         || p.finish_hue != 0.0
         || p.finish_saturation != 1.0
 }
@@ -141,6 +152,15 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
             if p.finish_shadows != 0.0 {
                 lab[0] += p.finish_shadows * shadows_shape(lab[0]);
             }
+            if p.finish_blacks != 0.0 || p.finish_whites != 0.0 {
+                let before = lab[0];
+                let after = levels(before, p.finish_blacks, p.finish_whites);
+                if after < before && before > 0.0 {
+                    lab[1] *= after / before;
+                    lab[2] *= after / before;
+                }
+                lab[0] = after;
+            }
             if p.finish_contrast != 0.0 {
                 lab[0] = s_curve(lab[0], k, p.finish_pivot);
             }
@@ -191,6 +211,25 @@ mod tests {
             assert!((px[0] - px[1]).abs() < 1e-3 && (px[1] - px[2]).abs() < 1e-3, "{px:?}");
         }
         assert!(out.data[0] > 0.05, "shadows open");
+    }
+
+    #[test]
+    fn levels_crush_and_lift_the_ends() {
+        assert_eq!(levels(0.15, -0.4, 0.0), 0.0);
+        assert!((levels(0.0, 0.4, 0.0) - 0.4).abs() < 1e-6);
+        assert!((levels(1.0, -0.4, 0.0) - 1.0).abs() < 1e-6);
+        assert_eq!(levels(0.9, 0.0, 0.3), 1.0);
+        assert!((levels(0.0, 0.0, 0.3)).abs() < 1e-6);
+        assert!((levels(1.0, 0.0, -0.3) - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn crushed_blacks_lose_their_colour() {
+        let img = Image::from_vec(1, 1, vec![0.08, 0.03, 0.02]);
+        let mut p = Params::default();
+        p.finish_blacks = -0.4;
+        let out = apply(&img, &p);
+        assert!(out.data.iter().all(|v| *v < 1e-3), "{:?}", out.data);
     }
 
     #[test]

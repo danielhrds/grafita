@@ -162,6 +162,8 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             p.finish_shadow_warmth,
             p.finish_shadow_tint,
             p.finish_shadows,
+            p.finish_blacks,
+            p.finish_whites,
             p.finish_hue,
             p.finish_saturation,
             p.finish_soften,

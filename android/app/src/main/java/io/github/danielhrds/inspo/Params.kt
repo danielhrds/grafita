@@ -55,7 +55,7 @@ val STAGES = listOf(
 
 /** The basic controls, by section. */
 val SECTIONS = listOf(
-    "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_mid_darken"),
+    "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
     "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
     "Filme" to listOf("halation_amount", "finish_soften", "grain_amount"),
 )
@@ -239,6 +239,14 @@ private val PARAM_TEXT = mapOf(
         "Clareia ou fecha as partes escuras da foto, sem mexer no preto puro nem nos claros. O efeito é maior nos tons bem escuros.",
         "Sombras mais abertas: aparece mais detalhe no escuro.",
         "Sombras mais fechadas e densas. Em 0, sem efeito."),
+    "finish_blacks" to ParamText("Pretos",
+        "Move o ponto do preto: para baixo, as partes mais escuras afundam até o preto puro e perdem a cor; para cima, o preto vira cinza e a foto fica lavada. Quase não mexe nos claros.",
+        "Preto levantado, sombras lavadas.",
+        "Escuros afundam no preto puro. Em 0, sem efeito."),
+    "finish_whites" to ParamText("Brancos",
+        "Move o ponto do branco: para cima, os claros e os meios-tons clareiam e os mais claros estouram no branco; para baixo, o branco fica acinzentado. Quase não mexe nas sombras.",
+        "Claros mais claros; os mais fortes viram branco puro.",
+        "Branco acinzentado, claros apagados. Em 0, sem efeito."),
     "finish_hue" to ParamText("Matiz",
         "Gira todas as cores da foto no círculo das cores: o azul passa para o roxo ou para o ciano, a pele para o rosa ou para o amarelo. Branco, cinza e preto não mudam.",
         "Azul puxa para o roxo, verde para o ciano, pele para o amarelo.",
