@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
                 var exported by remember { mutableIntStateOf(0) }
                 val uri by photo
                 val current = uri
-                if (current == null) Gallery(onOpen = { benchmark.value = false; photo.value = it }, refresh = exported)
+                if (current == null) Gallery(store, onOpen = { benchmark.value = false; photo.value = it }, refresh = exported)
                 else Editor(
                     engine, store, current, benchmark.value,
                     onBack = { photo.value = null },

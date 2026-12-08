@@ -148,7 +148,7 @@ class Engine(private val context: Context) {
      * Renders at full resolution, or reduced when the full render does not fit in memory, and
      * saves a JPEG in Pictures/inspo.
      */
-    suspend fun export(params: Map<String, Float>, name: String): Exported =
+    suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
         withContext(thread) {
             val long = exportLongSide()
             val (w, h) = exportSize(long)
@@ -172,7 +172,7 @@ class Engine(private val context: Context) {
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             bmp.recycle()
             runCatching {
-                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h) }
+                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h, settings) }
             }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)

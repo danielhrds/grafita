@@ -241,7 +241,7 @@ fun Editor(
         toast = "Exportando…"
         scope.launch {
             try {
-                val e = engine.export(edit.values(), "$name-inspo")
+                val e = engine.export(edit.values(), "$name-inspo", edit.settings(name))
                 toast = if (e.reduced) "Salva em Pictures/inspo, reduzida a %d × %d".format(e.width, e.height)
                 else "Salva em Pictures/inspo/${e.file}"
                 onExported()

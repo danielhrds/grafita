@@ -1,5 +1,8 @@
 package io.github.danielhrds.inspo.ui
 
+import io.github.danielhrds.inspo.Exif
+import io.github.danielhrds.inspo.LookStore
+import io.github.danielhrds.inspo.RenderSettings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -11,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +26,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -53,7 +59,7 @@ fun openInGallery(context: Context, uri: Uri) {
 }
 
 @Composable
-fun Viewer(photo: Photo, onClose: () -> Unit) {
+fun Viewer(photo: Photo, store: LookStore, onClose: () -> Unit) {
     val context = LocalContext.current
     val zoom = remember(photo.uri) { ZoomState() }
     BackHandler { if (zoom.zoomed) zoom.reset() else onClose() }
@@ -69,6 +75,14 @@ fun Viewer(photo: Photo, onClose: () -> Unit) {
             }.getOrNull()
         }
     }
+    val settings by produceState<RenderSettings?>(null, photo.uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openFileDescriptor(photo.uri, "r")!!.use { Exif.settings(it.fileDescriptor) }
+            }.getOrNull()
+        }
+    }
+    var saved by remember(photo.uri) { mutableStateOf<String?>(null) }
     Box(
         Modifier.fillMaxSize().background(Palette.surface).pointerInput(Unit) {
             detectTapGestures { if (zoom.zoomed) zoom.reset() }
@@ -96,5 +110,35 @@ fun Viewer(photo: Photo, onClose: () -> Unit) {
                 Txt("Galeria", Ty.labelStrong)
             }
         }
+        val s = settings
+        if (s != null && !zoom.zoomed) Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(16.dp).clip(RoundedCornerShape(20.dp)).background(Palette.canvas).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Txt("Ajustes desta foto", Ty.labelStrong)
+            Txt(summary(s), Ty.helper, color = Palette.muted)
+            val done = saved
+            if (done == null) PrimaryButton("Salvar como preset", {
+                val taken = store.presets().map { it.name }.toSet()
+                val base = s.source.ifEmpty { photo.name.substringBeforeLast('.') }
+                val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { it !in taken }
+                store.savePreset(name, s.values)
+                saved = name
+            }, Modifier.fillMaxWidth())
+            else Txt("Salvo como o preset \"$done\".", Ty.body)
+        }
     }
+}
+
+/** Where the values of an export came from, in one line. */
+private fun summary(s: RenderSettings): String {
+    val sets = s.sets.count { it.third }
+    val manual = s.manual.size
+    return listOf(
+        "Preset ${s.preset}",
+        "$sets ${if (sets == 1) "set" else "sets"}",
+        "$manual ${if (manual == 1) "ajuste manual" else "ajustes manuais"}",
+        "${s.values.size} controles gravados",
+    ).joinToString(" · ")
 }

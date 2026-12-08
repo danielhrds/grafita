@@ -1,5 +1,6 @@
 package io.github.danielhrds.inspo.ui
 
+import io.github.danielhrds.inspo.LookStore
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -114,7 +115,7 @@ private fun hasAccess(context: Context): Boolean {
 }
 
 @Composable
-fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
+fun Gallery(store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var viewing by remember { mutableStateOf<Photo?>(null) }
@@ -206,6 +207,6 @@ fun Gallery(onOpen: (Uri) -> Unit, refresh: Int) {
             Icon(Icons.plus, Color.White)
             Txt("Abrir DNG", Ty.labelStrong, color = Color.White)
         }
-        viewing?.let { Viewer(it) { viewing = null } }
+        viewing?.let { Viewer(it, store) { viewing = null } }
     }
 }

@@ -162,6 +162,13 @@ class EditState(preset: Preset) {
 
     val hasManual get() = manual.values.any { abs(it) > 1e-6f }
 
+    /** What an export of `source` records about this edit. */
+    fun settings(source: String) = RenderSettings(
+        values(), preset.name,
+        active.map { Triple(it.set.id, it.amount, it.enabled) },
+        manual.filterValues { abs(it) > 1e-6f }, source,
+    )
+
     fun layersText(): String =
         active.joinToString("\n") { "set ${it.set.id} ${it.amount} ${it.enabled}" } +
             only.entries.joinToString("") { "\nonly ${it.key} ${it.value}" }
