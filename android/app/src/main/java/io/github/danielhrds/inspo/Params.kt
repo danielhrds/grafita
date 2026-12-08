@@ -207,7 +207,7 @@ private val PARAM_TEXT = mapOf(
         "Mais cor nas cores fracas da foto, como o reflexo de uma luz numa parede ou no chão, quase sem mexer nas cores já fortes. A cor da luz que cobre a cena inteira não é reforçada.",
         "Reflexos e cores fracas mais coloridos; mais contaminação de cor local.",
         "Em 0, sem efeito."),
-    "chroma_vibrance_cast" to ParamText("Vibração: ignorar a cor da cena",
+    "chroma_vibrance_cast" to ParamText("Vibração sem a cor da cena",
         "Em 1, a vibração mede as cores a partir da cor geral da luz da cena e só reforça o que difere dela. Em 0, mede a partir do cinza e reforça também a cor geral (uma cena amarelada fica mais amarela).",
         "Só as cores diferentes da luz da cena ganham cor.",
         "A cor geral da cena também ganha cor."),
