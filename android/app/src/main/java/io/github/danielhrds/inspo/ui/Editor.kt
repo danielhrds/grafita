@@ -53,6 +53,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -263,8 +264,8 @@ fun Editor(
     BackHandler(enabled = ui.nothingOpen && !zoom.zoomed) { onBack() }
     BackHandler(enabled = ui.nothingOpen && zoom.zoomed) { zoom.reset() }
 
-    // The photo is drawn over the rest of the screen, in the slot left for it, so a zoomed
-    // photo can grow over the header and the panel.
+    // The photo is drawn in the slot left for it and zooms inside it, so the controls stay
+    // usable on a zoomed photo.
     var slot by remember { mutableStateOf(IntRect.Zero) }
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(Palette.canvas)) {
@@ -277,11 +278,10 @@ fun Editor(
             ControlPanel(ui, edit, onDrag = { dragging = it })
         }
 
-        if (zoom.zoomed) Box(Modifier.matchParentSize().background(Palette.scrim).tap("Voltar ao tamanho normal") { zoom.reset() })
-
         Box(
             Modifier.offset { IntOffset(slot.left, slot.top) }
                 .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
+                .clipToBounds()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -299,7 +299,7 @@ fun Editor(
                 )
             }
             if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
-            if (frame != null && !zoom.zoomed) Box(
+            if (frame != null) Box(
                 Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
                     .background(Color(0xE0FFFFFF))
                     .semantics { contentDescription = "Segure para ver a original" }
