@@ -4,7 +4,7 @@
 //! scene-linear in, display-encoded out), finish (display-encoded in and out).
 use std::time::Instant;
 
-use inspo_core::{finish, halation, highlights, lights, lut::Lut3D, npy, params::Params};
+use inspo_core::{finish, halation, highlights, lights, lut::Lut3D, npy, params::Params, streaks};
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -20,6 +20,7 @@ fn main() -> std::io::Result<()> {
     let t = Instant::now();
     let out = match args[1].as_str() {
         "halation" => halation::apply(&img, &p),
+        "streaks" => streaks::apply(&img, &p),
         "highlights" => highlights::compress(&img, &p),
         "film" => {
             let lut = lut.expect("film needs lut=TABLE.ilut");

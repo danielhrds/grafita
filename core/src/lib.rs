@@ -18,4 +18,5 @@ pub mod params;
 pub mod pipeline;
 pub mod resample;
 pub mod scene;
+pub mod streaks;
 pub mod vibrance;

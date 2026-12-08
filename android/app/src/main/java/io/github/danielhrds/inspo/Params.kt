@@ -57,7 +57,7 @@ val STAGES = listOf(
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
     "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
-    "Filme" to listOf("halation_amount", "finish_soften", "grain_amount"),
+    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "finish_soften", "grain_amount"),
 )
 
 fun textOf(key: String): ParamText =
@@ -155,6 +155,22 @@ private val PARAM_TEXT = mapOf(
         "Um brilho avermelhado em volta das luzes fortes, como o halo do filme de cinema. Mais visível à noite, em postes, lanternas e neon.",
         "Halo mais forte em volta das luzes. Perto delas, a foto perde um pouco de contraste.",
         "Luzes com borda limpa, cara de digital. Em 0, sem halo."),
+    "streak_amount" to ParamText("Riscos anamórficos",
+        "Traços horizontais azulados saindo das luzes fortes, como os de uma lente anamórfica de cinema. É uma simulação feita a partir das luzes da própria foto: só as luzes dentro do quadro riscam. Mais visível à noite, em lâmpadas e faróis.",
+        "Riscos mais fortes e mais visíveis.",
+        "Riscos fracos. Em 0, sem riscos."),
+    "streak_length" to ParamText("Comprimento dos riscos",
+        "Até onde o risco se estende para cada lado da luz, em fração do lado maior da foto. Ele vai sumindo aos poucos.",
+        "Riscos longos, que atravessam a foto.",
+        "Riscos curtos, perto da luz."),
+    "streak_threshold_ev" to ParamText("Luz que risca",
+        "O quão forte uma luz precisa ser para riscar, em EV acima do cinza médio.",
+        "Só as luzes mais fortes riscam.",
+        "Luzes mais fracas também riscam; com pouco, a foto ganha uma névoa horizontal."),
+    "streak_blue" to ParamText("Azul dos riscos",
+        "A cor dos riscos, do branco (cor da própria luz) ao azul típico das lentes anamórficas. O brilho do risco não muda.",
+        "Riscos mais azuis.",
+        "Riscos mais brancos."),
     "halation_radius" to ParamText("Raio do halo",
         "O tamanho do halo, em porcentagem do lado maior da foto.",
         "Halo mais largo e difuso.",

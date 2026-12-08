@@ -8,7 +8,7 @@ use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
 use crate::resample::{Filter, resize_ch_mapped};
-use crate::{finish, grain, halation, highlights, lights, vibrance};
+use crate::{finish, grain, halation, highlights, lights, streaks, vibrance};
 
 fn clip(img: &mut Image) {
     img.data.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
@@ -29,7 +29,15 @@ pub fn render_timed(
         timings.push((name, t.elapsed()));
         t = Instant::now();
     };
-    let ws = halation::apply(ws, p);
+    let ws = if streaks::active(p) {
+        let f = streaks::field(ws, p, 1.0);
+        let mut out = halation::apply(ws, p);
+        streaks::add(&mut out, &f, p);
+        crate::buf::give(f);
+        out
+    } else {
+        halation::apply(ws, p)
+    };
     lap("halation", timings);
     let ws = highlights::compress(&ws, p);
     lap("highlights", timings);
@@ -130,8 +138,8 @@ const STEP_INPUTS: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[2, 3], &[4], &[4, 5
 fn step_key(p: &Params, step: usize) -> Vec<f32> {
     let on = |b: bool| if b { 1.0 } else { 0.0 };
     match step {
-        0 => vec![on(p.halation_amount > 0.0), p.halation_radius],
-        1 => vec![p.halation_amount, p.halation_tint],
+        0 => vec![on(p.halation_amount > 0.0), p.halation_radius, on(streaks::active(p)), p.streak_length, p.streak_threshold_ev],
+        1 => vec![p.halation_amount, p.halation_tint, p.streak_amount, p.streak_blue],
         2 => vec![
             p.highlight_compress,
             p.highlight_compress_ev,
@@ -198,6 +206,8 @@ pub struct Preview {
     keys: [Option<Vec<f32>>; 9],
     grain_fields: Option<grain::Fields>,
     halation_field: Option<Vec<f32>>,
+    /// streak light of the frame at the exposure it was drawn for (not linear in it: thresholded)
+    streak_field: Option<Vec<f32>>,
     halation: Option<Image>,
     highlights: Option<Image>,
     /// the highlights result with vibrance, when vibrance is on
@@ -228,6 +238,7 @@ impl Preview {
             keys: Default::default(),
             grain_fields: None,
             halation_field: None,
+            streak_field: None,
             halation: None,
             highlights: None,
             vibrant: None,
@@ -259,6 +270,9 @@ impl Preview {
     fn key(&self, p: &Params, step: usize) -> Vec<f32> {
         let mut k = step_key(p, step);
         if step == 1 {
+            k.push(self.exposure);
+        }
+        if step == 0 && streaks::active(p) {
             k.push(self.exposure);
         }
         k
@@ -306,6 +320,10 @@ impl Preview {
                     }
                     self.halation_field = (p.halation_amount > 0.0)
                         .then(|| halation::field(&self.ws, p.halation_radius));
+                    if let Some(f) = self.streak_field.take() {
+                        crate::buf::give(f);
+                    }
+                    self.streak_field = streaks::active(p).then(|| streaks::field(&self.ws, p, self.exposure));
                 }
                 1 => {
                     let g = self.exposure;
@@ -321,12 +339,19 @@ impl Preview {
                             out
                         }
                     });
+                    if let (Some(img), Some(f)) = (self.halation.as_mut(), &self.streak_field) {
+                        streaks::add(img, f, p);
+                    }
                 }
                 2 => {
                     let input = self.halation.as_ref().unwrap();
                     // the base depends on the halation result up to its exposure gain
                     let mut key = step_key(p, 0);
                     key.extend(step_key(p, 1));
+                    if streaks::active(p) {
+                        // streaks do not scale with exposure, so the base follows it too
+                        key.push(self.exposure);
+                    }
                     key.extend([
                         p.highlight_compress_radius,
                         p.highlight_compress_edge,
@@ -465,6 +490,8 @@ mod tests {
             (7, 0.9),
             (8, 0.9),
             (9, 1.1),
+            (10, 1.1),
+            (11, 1.5),
         ] {
             match step {
                 0 => {}
@@ -482,10 +509,15 @@ mod tests {
                     p.finish_shadows = 0.15;
                     p.finish_hue = 20.0;
                 }
-                _ => {
+                9 => {
                     p.finish_shadow_warmth = 0.03;
                     p.finish_shadow_tint = -0.02;
                 }
+                10 => {
+                    p.streak_amount = 1.0;
+                    p.streak_threshold_ev = 1.0;
+                }
+                _ => {}
             }
             pv.set_exposure(gain);
             check(&mut pv, &p, base, gain);

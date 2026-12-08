@@ -200,6 +200,18 @@ SPECS: dict[str, Spec] = {
     "halation_tint": Spec(
         0.3, 0.0, 1.0, "halation: green strength relative to red (0 = pure red halo)"
     ),
+    "streak_amount": Spec(
+        0.0, 0.0, 4.0, "streaks: share of the light above the threshold spread along the rows"
+    ),
+    "streak_length": Spec(
+        0.15, 0.02, 0.5, "streaks: length of the exponential falloff, fraction of the long side"
+    ),
+    "streak_threshold_ev": Spec(
+        4.0, 1.0, 8.0, "streaks: luminance that starts to streak, in EV over mid grey"
+    ),
+    "streak_blue": Spec(
+        0.8, 0.0, 1.0, "streaks: colour from white (0) to blue (1), at the same luminance"
+    ),
     "grain_amount": Spec(
         0.0, 0.0, 0.1, "grain strength: standard deviation in display-encoded units at mid tone"
     ),
@@ -375,6 +387,10 @@ class RenderParams:
     halation_amount: float = SPECS["halation_amount"].default
     halation_radius: float = SPECS["halation_radius"].default
     halation_tint: float = SPECS["halation_tint"].default
+    streak_amount: float = SPECS["streak_amount"].default
+    streak_length: float = SPECS["streak_length"].default
+    streak_threshold_ev: float = SPECS["streak_threshold_ev"].default
+    streak_blue: float = SPECS["streak_blue"].default
     grain_amount: float = SPECS["grain_amount"].default
     grain_size: float = SPECS["grain_size"].default
     grain_shadows: float = SPECS["grain_shadows"].default

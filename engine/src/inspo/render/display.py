@@ -41,6 +41,8 @@ from .finish import finish
 from .glow import light_spill
 from .grain import add_grain
 from .halation import apply_halation
+from .streaks import active as streaks_active
+from .streaks import apply_streaks, streak_field
 from .highlights import compress_highlights
 from .lights import restore_light_colour
 from .lut import apply_lut, load_lut
@@ -52,7 +54,10 @@ from .tone import SCENE_GREY, ToneCurve
 def display_transform(ws: np.ndarray, params) -> tuple[np.ndarray, dict[str, float]]:
     """`ws` is exposed scene-linear ACEScg (H, W, 3). Returns encoded RGB in [0, 1] and stats."""
     fn = {"reference": _reference, "chroma": _chroma, "agx": _agx, "aces2": _aces2, "lut": _lut}
-    ws = compress_highlights(apply_halation(ws, params), _ACESCG_Y, params)
+    # streaks are drawn from the light before halation and added after it
+    field = streak_field(ws, _ACESCG_Y, params) if streaks_active(params) else None
+    ws = apply_streaks(apply_halation(ws, params), _ACESCG_Y, params, field)
+    ws = compress_highlights(ws, _ACESCG_Y, params)
     out, stats = fn[params.display_transform](ws, params)
     return add_grain(finish(out, params), params), stats
 

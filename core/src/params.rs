@@ -99,6 +99,10 @@ params! {
     halation_amount: 0.0, 0.0, 0.5, "", Halation;
     halation_radius: 0.0019, 0.0005, 0.006, "side", Halation;
     halation_tint: 0.3, 0.0, 1.0, "", Halation;
+    streak_amount: 0.0, 0.0, 4.0, "", Halation;
+    streak_length: 0.15, 0.02, 0.5, "side", Halation;
+    streak_threshold_ev: 4.0, 1.0, 8.0, "ev", Halation;
+    streak_blue: 0.8, 0.0, 1.0, "", Halation;
     highlight_compress: 0.0, 0.0, 1.0, "", Highlights;
     highlight_compress_ev: 2.0, 0.0, 4.0, "ev", Highlights;
     highlight_headroom_ev: 1.5, 0.1, 3.0, "ev", Highlights;
