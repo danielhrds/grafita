@@ -159,10 +159,12 @@ class Engine(private val context: Context) {
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             out.rewind()
             bmp.copyPixelsFromBuffer(out)
+            val now = java.time.ZonedDateTime.now()
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/inspo")
+                put(MediaStore.Images.Media.DATE_TAKEN, now.toInstant().toEpochMilli())
                 // hidden from other apps until the metadata is written
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
@@ -172,7 +174,7 @@ class Engine(private val context: Context) {
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             bmp.recycle()
             runCatching {
-                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h, settings) }
+                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h, settings, now) }
             }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
