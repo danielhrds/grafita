@@ -507,7 +507,7 @@ private class PadPair(val title: String, val across: String, val upDown: String,
 
 private val PADS = listOf(
     PadPair("Cor da luz", "wb_temperature", "wb_tint", "Temp.", "Tom"),
-    PadPair("Balanço de preto", "finish_shadow_warmth", "finish_shadow_tint", "Calor", "Tom"),
+    PadPair("Cor das sombras", "finish_shadow_warmth", "finish_shadow_tint", "Calor", "Tom"),
 )
 
 private fun padFor(key: String) = PADS.firstOrNull { key in it.keys }
