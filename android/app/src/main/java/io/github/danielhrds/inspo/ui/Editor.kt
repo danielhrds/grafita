@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
+import io.github.danielhrds.inspo.CameraWhite
 import io.github.danielhrds.inspo.DRAG_LONG_SIDE
 import io.github.danielhrds.inspo.EditState
 import io.github.danielhrds.inspo.Engine
@@ -138,7 +139,7 @@ fun Editor(
     fun atOpen(values: Map<String, Float>) = Specs.all.filter { it.atOpen }.associate { it.key to values.getValue(it.key) }
 
     suspend fun openWith(values: Map<String, Float>) {
-        engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values))
+        CameraWhite.value = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values)).cameraWhite
         openedWith = atOpen(values)
         compare = emptyMap()
     }

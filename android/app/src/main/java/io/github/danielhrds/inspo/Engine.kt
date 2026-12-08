@@ -29,7 +29,8 @@ class Engine(private val context: Context) {
     val filesDir: File = context.getExternalFilesDir(null) ?: context.filesDir
     private val lutFile get() = File(filesDir, "film.ilut")
 
-    class Opened(val width: Int, val height: Int, val info: String)
+    /** `cameraWhite`: the light the camera estimated, as correlated colour temperature (K) and Duv. */
+    class Opened(val width: Int, val height: Int, val info: String, val cameraWhite: Pair<Float, Float>?)
 
     private fun direct(n: Int): ByteBuffer = ByteBuffer.allocateDirect(maxOf(n, 1))
 
@@ -84,7 +85,8 @@ class Engine(private val context: Context) {
             pixels[view] = direct(w * ht * 4)
             for (i in 0..1) bitmaps[view][i] = Bitmap.createBitmap(w, ht, Bitmap.Config.ARGB_8888)
         }
-        Opened(Native.size(h, 0), Native.size(h, 1), text(0))
+        val white = text(4).split(' ').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+        Opened(Native.size(h, 0), Native.size(h, 1), text(0), white)
     }
 
     /** The look's value of each key (NaN when unknown). */

@@ -374,8 +374,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
 }
 
 /// Writes UTF-8 text into `out` and returns its length: the photo summary (`what` 0), the last
-/// error message (1), the time of each part of the last preview render (2) or the parameter
-/// table (3, needs no photo; see `params::specs_text`).
+/// error message (1), the time of each part of the last preview render (2), the parameter
+/// table (3, needs no photo; see `params::specs_text`) or the white the camera estimated, as
+/// `cct duv` (4).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
     env: Env,
@@ -390,6 +391,10 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
             0 => session(h)?.info.clone(),
             2 => session(h)?.timings.clone(),
             3 => inspo_core::params::specs_text(),
+            4 => {
+                let c = scene::camera_to_xyz(&session(h)?.md);
+                format!("{} {}", c.cct, c.duv)
+            }
             _ => LAST_ERROR.lock().unwrap().clone(),
         };
         let n = t.len().min(out.len());

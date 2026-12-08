@@ -1,5 +1,8 @@
 package io.github.danielhrds.inspo
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.nio.ByteBuffer
 import java.util.Locale
 
@@ -62,6 +65,11 @@ fun textOf(key: String): ParamText =
         ?: ParamText(key, "", "", "")
 
 /** Value as shown: units turned into what a person reads (percent of the side, kelvin). */
+/** The white the camera estimated for the open photo (K, Duv); the fixed white shows it while off. */
+object CameraWhite {
+    var value by mutableStateOf<Pair<Float, Float>?>(null)
+}
+
 fun formatValue(spec: ParamSpec, v: Float): String {
     val pt = Locale.forLanguageTag("pt-BR")
     val sign = if (spec.bipolar && v > 0f) "+" else ""
@@ -76,7 +84,7 @@ fun formatValue(spec: ParamSpec, v: Float): String {
     return when (spec.unit) {
         "ev" -> sign + n(v, 2) + " EV"
         "s" -> n(v, 0) + " s"
-        "k" -> if (v <= 0f) "desligado" else n(v, 0) + " K"
+        "k" -> if (v > 0f) n(v, 0) + " K" else CameraWhite.value?.let { "auto " + n(it.first, 0) + " K" } ?: "desligado"
         "deg" -> sign + n(v, 0) + "°"
         "side" -> n(v * 100f, 2) + " %"
         "px4k" -> n(v, 1) + " px"
@@ -136,7 +144,7 @@ private val PARAM_TEXT = mapOf(
         "Mais magenta.",
         "Mais verde."),
     "wb_fixed_kelvin" to ParamText("Branco fixo",
-        "Em vez do branco estimado pela câmera, neutraliza sempre uma luz desta temperatura. Fotos da mesma sessão ficam iguais entre si. No mínimo, desligado.",
+        "Em vez do branco estimado pela câmera, neutraliza sempre uma luz desta temperatura. Fotos da mesma sessão ficam iguais entre si. No mínimo, desligado: vale o branco que o celular estimou para a foto, mostrado como auto.",
         "Luzes mais frias passam a sair neutras: a foto esquenta.",
         "Luzes mais quentes passam a sair neutras: a foto esfria."),
     "wb_fixed_duv" to ParamText("Branco fixo: verde–magenta",
@@ -159,7 +167,7 @@ private val PARAM_TEXT = mapOf(
         "Abaixa as regiões claras grandes (céu, janelas, postes) mantendo a textura delas, para nada estourar num branco chapado.",
         "Áreas claras mais contidas.",
         "Áreas claras podem estourar. Em 0, sem compressão."),
-    "highlight_compress_ev" to ParamText("Começa em",
+    "highlight_compress_ev" to ParamText("Comprimir a partir de",
         "A partir de quantos pontos acima do cinza médio a compressão atua.",
         "Só as luzes mais fortes são comprimidas.",
         "Mais da foto é comprimida, inclusive claros médios."),
