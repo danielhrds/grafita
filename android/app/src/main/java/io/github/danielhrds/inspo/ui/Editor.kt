@@ -422,7 +422,8 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
             onInfo = { ui.panelKey = it; ui.panel = Panel.Info },
         ) { ui.selected = it }
         Box(Modifier.padding(horizontal = 18.dp)) {
-            if (selected in LIGHT_KEYS) LightRow(selected, edit, ui, onDrag)
+            val pad = padFor(selected)
+            if (pad != null) PadRow(pad, selected, edit, ui, onDrag)
             else SliderRow(selected, edit, ui, onDrag, reserveNote = ui.advanced)
         }
     }
@@ -496,17 +497,33 @@ private fun ControlStrip(
     }
 }
 
-/** Temperature and tint, edited together as the colour of the light. */
-private val LIGHT_KEYS = listOf("wb_temperature", "wb_tint")
+/**
+ * Two controls edited together on a pad, as a colour: across from cool to warm, up and down from
+ * green to magenta. The pad runs over each control's whole range.
+ */
+private class PadPair(val title: String, val across: String, val upDown: String, val acrossName: String, val upDownName: String) {
+    val keys get() = listOf(across, upDown)
+}
+
+private val PADS = listOf(
+    PadPair("Cor da luz", "wb_temperature", "wb_tint", "Temp.", "Tom"),
+    PadPair("Balanço de preto", "finish_shadow_warmth", "finish_shadow_tint", "Calor", "Tom"),
+)
+
+private fun padFor(key: String) = PADS.firstOrNull { key in it.keys }
+
+/** A value as a pad position from -1 to 1 over its range, and back. */
+private fun toPad(key: String, v: Float) = Specs[key].let { (v - it.min) / (it.max - it.min) * 2 - 1 }
+private fun fromPad(key: String, u: Float) = Specs[key].let { it.min + (u + 1) / 2 * (it.max - it.min) }
 
 @Composable
-private fun LightRow(selected: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit) {
-    val (t, g) = LIGHT_KEYS.map { edit.breakdown(it) }
-    val manual = LIGHT_KEYS.any { kotlin.math.abs(edit.breakdown(it).manual) > 1e-6f }
-    val changed = manual || t.sets.isNotEmpty() || g.sets.isNotEmpty()
+private fun PadRow(pad: PadPair, selected: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit) {
+    val (x, y) = pad.keys.map { edit.breakdown(it) }
+    val manual = pad.keys.any { kotlin.math.abs(edit.breakdown(it).manual) > 1e-6f }
+    val changed = manual || x.sets.isNotEmpty() || y.sets.isNotEmpty()
     Column {
         Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("Cor da luz", Ty.labelStrong, maxLines = 1)
+            Txt(pad.title, Ty.labelStrong, maxLines = 1)
             Box(
                 Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${textOf(selected).label} faz" }
                     .tap { ui.panelKey = selected; ui.panel = Panel.Info },
@@ -515,21 +532,23 @@ private fun LightRow(selected: String, edit: EditState, ui: EditorUi, onDrag: (B
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
                 if (manual) Box(
-                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual da cor da luz" }
-                        .tap { LIGHT_KEYS.forEach { edit.manual.remove(it) } },
+                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual de ${pad.title}" }
+                        .tap { pad.keys.forEach { edit.manual.remove(it) } },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
             }
             Txt(
-                "Temp. ${formatValue(Specs["wb_temperature"], t.value)} · Tom ${formatValue(Specs["wb_tint"], g.value)}",
+                "${pad.acrossName} ${formatValue(Specs[pad.across], x.value)} · ${pad.upDownName} ${formatValue(Specs[pad.upDown], y.value)}",
                 Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = selected; ui.panel = Panel.Origin },
                 color = if (changed) Palette.accent else Palette.muted, maxLines = 1,
             )
         }
         LightPad(
-            t.value, g.value, t.base to g.base,
-            onChange = { x, y -> edit.setValue("wb_temperature", x); edit.setValue("wb_tint", y) },
+            toPad(pad.across, x.value), toPad(pad.upDown, y.value),
+            toPad(pad.across, x.base) to toPad(pad.upDown, y.base),
+            onChange = { u, v -> edit.setValue(pad.across, fromPad(pad.across, u)); edit.setValue(pad.upDown, fromPad(pad.upDown, v)) },
             onStart = { onDrag(true) }, onEnd = { onDrag(false) },
+            description = pad.title,
         )
     }
 }

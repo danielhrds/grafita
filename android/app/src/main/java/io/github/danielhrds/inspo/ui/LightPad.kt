@@ -27,8 +27,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * The colour of the light as one point: across, blue to amber (temperature); up and down,
- * magenta to green (tint). Both values run from -1 to 1; dragging moves both at once.
+ * A colour as one point: across, blue to amber; up and down, magenta to green. Both values
+ * run from -1 to 1; dragging moves both at once.
  * `base` is where the point rests without manual changes.
  */
 @Composable
@@ -40,6 +40,7 @@ fun LightPad(
     onStart: () -> Unit,
     onEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    description: String = "Cor da luz",
 ) {
     val change by rememberUpdatedState(onChange)
     val start by rememberUpdatedState(onStart)
@@ -48,7 +49,7 @@ fun LightPad(
     val inset = 12.dp
     Box(
         modifier.fillMaxWidth().height(112.dp).clip(shape).border(1.dp, Palette.line, shape)
-            .semantics { contentDescription = "Cor da luz: arraste para mudar temperatura e tom" },
+            .semantics { contentDescription = "$description: arraste para mudar calor e tom" },
     ) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(Unit) {

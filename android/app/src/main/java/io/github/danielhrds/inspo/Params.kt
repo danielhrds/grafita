@@ -55,8 +55,8 @@ val STAGES = listOf(
 
 /** The basic controls, by section. */
 val SECTIONS = listOf(
-    "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_mid_darken"),
-    "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation"),
+    "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_mid_darken"),
+    "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
     "Filme" to listOf("halation_amount", "finish_soften", "grain_amount"),
 )
 
@@ -235,6 +235,22 @@ private val PARAM_TEXT = mapOf(
         "Amarela ou azula só os tons claros.",
         "Claros mais amarelados.",
         "Claros mais azulados."),
+    "finish_shadows" to ParamText("Sombras",
+        "Clareia ou fecha as partes escuras da foto, sem mexer no preto puro nem nos claros. O efeito é maior nos tons bem escuros.",
+        "Sombras mais abertas: aparece mais detalhe no escuro.",
+        "Sombras mais fechadas e densas. Em 0, sem efeito."),
+    "finish_hue" to ParamText("Matiz",
+        "Gira todas as cores da foto no círculo das cores: o azul passa para o roxo ou para o ciano, a pele para o rosa ou para o amarelo. Branco, cinza e preto não mudam.",
+        "Azul puxa para o roxo, verde para o ciano, pele para o amarelo.",
+        "Azul puxa para o ciano, vermelho e pele para o rosa. Em 0, sem efeito."),
+    "finish_shadow_warmth" to ParamText("Calor nas sombras",
+        "Amarela ou azula só as partes escuras. Com Tom nas sombras, forma o balanço de preto.",
+        "Sombras mais amareladas.",
+        "Sombras mais azuladas."),
+    "finish_shadow_tint" to ParamText("Tom nas sombras",
+        "Puxa só as partes escuras para o magenta ou para o verde. Com Calor nas sombras, forma o balanço de preto.",
+        "Sombras mais magenta.",
+        "Sombras mais verdes."),
     "finish_saturation" to ParamText("Saturação",
         "Mais ou menos cor na foto toda, depois do filme.",
         "Cores mais intensas.",
