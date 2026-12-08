@@ -88,7 +88,7 @@ struct Session {
     md: Metadata,
     /// normalized camera RGB at full resolution
     lin: Image,
-    auto_ev: f64,
+    exposure: scene::ExposureStats,
     look: Params,
     lut: Lut3D,
     /// 0: the preview shown at rest; 1: a smaller one shown while a slider moves
@@ -114,6 +114,12 @@ fn without_exposure(p: &Params) -> Params {
         exposure_ev: 0.0,
         ..p.clone()
     }
+}
+
+/// The preview's exposure gain: the automatic correction and the manual exposure, both of
+/// which the preview applies on a frame coloured without them.
+fn exposure_gain(s: &scene::ExposureStats, p: &Params) -> f32 {
+    (s.auto_ev(p) + p.exposure_ev as f64).exp2() as f32
 }
 
 fn scene_frame(md: &Metadata, auto_ev: f64, lin: &Image, p: &Params) -> Image {
@@ -187,18 +193,19 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let t_decode = t.elapsed().as_secs_f64();
         let t = Instant::now();
         let (lin, hot) = scene::camera_linear(&raw, &look);
-        let auto_ev = scene::auto_ev(&lin, &raw.md, &look);
+        let exposure = scene::measure_exposure(&lin, &raw.md);
+        let auto_ev = exposure.auto_ev(&look);
         let md = raw.md.clone();
         drop(raw);
         let views = [long_side, drag_side]
             .iter()
             .map(|&side| {
                 let small = pipeline::downscale(&lin, side.max(64) as usize);
-                let frame = scene_frame(&md, auto_ev, &small, &without_exposure(&look));
+                let frame = scene_frame(&md, 0.0, &small, &without_exposure(&look));
                 let mut preview =
                     Preview::from_frame(frame, lin.width.max(lin.height), lut.clone())
                         .with_seed(seed);
-                preview.set_exposure(look.exposure_ev.exp2());
+                preview.set_exposure(exposure_gain(&exposure, &look));
                 View {
                     lin: small,
                     preview,
@@ -223,7 +230,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
         let s = Session {
             md,
             lin,
-            auto_ev,
+            exposure,
             look,
             lut,
             views,
@@ -284,18 +291,18 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
         let t_params = t.elapsed();
-        let (md, auto_ev) = (&s.md, s.auto_ev);
+        let (md, exposure) = (&s.md, s.exposure);
         let v = s
             .views
             .get_mut(view.clamp(0, 1) as usize)
             .ok_or("no such view")?;
         if scene_key(&p) != v.scene_key {
-            let frame = scene_frame(md, auto_ev, &v.lin, &without_exposure(&p));
+            let frame = scene_frame(md, 0.0, &v.lin, &without_exposure(&p));
             v.preview.set_frame(frame);
             v.scene_key = scene_key(&p);
         }
         let t_frame = t.elapsed();
-        v.preview.set_exposure(p.exposure_ev.exp2());
+        v.preview.set_exposure(exposure_gain(&exposure, &p));
         let (img, first) = v.preview.render(&p);
         let t_render = t.elapsed();
         to_rgba(img, out)?;
@@ -355,9 +362,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
         let long = long_side as usize;
         let ws = if long_side > 0 && long < s.lin.width.max(s.lin.height) {
             let small = pipeline::downscale(&s.lin, long);
-            scene_frame(&s.md, s.auto_ev, &small, &p)
+            scene_frame(&s.md, s.exposure.auto_ev(&p), &small, &p)
         } else {
-            scene_frame(&s.md, s.auto_ev, &s.lin, &p)
+            scene_frame(&s.md, s.exposure.auto_ev(&p), &s.lin, &p)
         };
         let img = pipeline::render_seeded(&ws, &p, &s.lut, s.seed);
         drop(ws);
