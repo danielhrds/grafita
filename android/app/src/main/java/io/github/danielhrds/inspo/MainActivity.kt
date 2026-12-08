@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.github.danielhrds.inspo.ui.Editor
 import io.github.danielhrds.inspo.ui.Gallery
+import io.github.danielhrds.inspo.ui.GalleryState
 import io.github.danielhrds.inspo.ui.InspoTheme
 
 /** Intent extra (boolean): after opening, time preview renders as sliders would move. */
@@ -57,9 +58,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             InspoTheme {
                 var exported by remember { mutableIntStateOf(0) }
+                val gallery = remember { GalleryState() }
                 val uri by photo
                 val current = uri
-                if (current == null) Gallery(store, onOpen = { benchmark.value = false; photo.value = it }, refresh = exported)
+                if (current == null) Gallery(gallery, store, onOpen = { benchmark.value = false; photo.value = it }, refresh = exported)
                 else Editor(
                     engine, store, current, benchmark.value,
                     onBack = { photo.value = null },

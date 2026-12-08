@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,10 +115,18 @@ private fun hasAccess(context: Context): Boolean {
     return perms.any { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 }
 
+/** What the gallery keeps while the editor is open: the tab, the photo lists and where the grid was scrolled to. */
+class GalleryState {
+    val grid = LazyGridState()
+    var tab by mutableIntStateOf(0)
+    var raws by mutableStateOf(emptyList<Photo>())
+    var outs by mutableStateOf(emptyList<Photo>())
+}
+
 @Composable
-fun Gallery(store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
+fun Gallery(state: GalleryState, store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
     val context = LocalContext.current
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by state::tab
     var viewing by remember { mutableStateOf<Photo?>(null) }
     var access by remember { mutableStateOf(hasAccess(context)) }
     var asked by remember { mutableIntStateOf(0) }
@@ -126,12 +135,13 @@ fun Gallery(store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
         asked++
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onOpen) }
-    val raws by produceState(emptyList<Photo>(), access, asked, refresh) {
-        value = if (access) withContext(Dispatchers.IO) { dngs(context) } else emptyList()
+    // the lists from last time are shown while they reload, so the grid keeps its scroll
+    LaunchedEffect(access, asked, refresh) {
+        state.raws = if (access) withContext(Dispatchers.IO) { dngs(context) } else emptyList()
     }
-    val outs by produceState(emptyList<Photo>(), refresh) {
-        value = withContext(Dispatchers.IO) { exports(context) }
-    }
+    LaunchedEffect(refresh) { state.outs = withContext(Dispatchers.IO) { exports(context) } }
+    val raws = state.raws
+    val outs = state.outs
     val edited = remember(outs) { outs.map { it.name.substringBeforeLast('.').removeSuffix("-inspo") }.toSet() }
     val shown = if (tab == 0) raws else outs
     val day = SimpleDateFormat("d 'de' MMMM", PT)
@@ -141,6 +151,7 @@ fun Gallery(store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
         LazyVerticalGrid(
             GridCells.Fixed(3),
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            state = state.grid,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 110.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
