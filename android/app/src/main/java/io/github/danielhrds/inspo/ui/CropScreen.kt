@@ -1,5 +1,7 @@
 package io.github.danielhrds.inspo.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -79,6 +84,21 @@ fun CropScreen(
     onCancel: () -> Unit,
 ) {
     BackHandler { onCancel() }
+    // light bar icons on the dark screen; the rest of the app is light
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        val status = bars?.isAppearanceLightStatusBars
+        val navigation = bars?.isAppearanceLightNavigationBars
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
+        onDispose {
+            status?.let { bars.isAppearanceLightStatusBars = it }
+            navigation?.let { bars.isAppearanceLightNavigationBars = it }
+        }
+    }
     var crop by remember { mutableStateOf(start) }
     var ratio by remember { mutableStateOf(startRatio) }
     var flipped by remember { mutableStateOf(startFlipped) }

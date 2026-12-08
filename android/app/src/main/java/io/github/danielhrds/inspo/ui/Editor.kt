@@ -327,6 +327,7 @@ fun Editor(
 
         if (ui.fullscreen) Fullscreen(
             bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0, crop = edit.crop,
+            onCrop = { ui.cropping = true },
             version = shownVersion, holding = holding, loading = loadingVersion,
             onVersion = { shownVersion = it }, onHold = { holding = it },
             onClose = { ui.fullscreen = false; shownVersion = Version.Edited },
@@ -422,8 +423,6 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleAction(Icons.layers, "Sets: $activeSets ativos", { ui.panel = Panel.Sets }, false, tinted = activeSets > 0, badge = activeSets)
-            Spacer(Modifier.width(8.dp))
-            CircleAction(Icons.crop, if (edit.crop.isFull) "Cortar" else "Cortar: foto cortada", { ui.cropping = true }, false, tinted = !edit.crop.isFull)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (ui.advanced) Txt("Todos os controles", Ty.heading, maxLines = 1)
                 else Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.handle))
@@ -623,6 +622,7 @@ private fun Fullscreen(
     bmp: Bitmap?,
     n: Int,
     crop: Crop,
+    onCrop: () -> Unit,
     version: Version,
     holding: Boolean,
     loading: Boolean,
@@ -671,15 +671,29 @@ private fun Fullscreen(
                 Txt(hint, Ty.helper, color = Palette.inkSoft)
             }
         }
-        if (!zoom.zoomed) Row(
-            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 20.dp)
-                .height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xF0F4F3F8)).tap(onClick = onClose)
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (!zoom.zoomed) Column(
+            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.up, Palette.ink, size = 16.dp)
-            Txt("Mostrar os controles", Ty.labelStrong, maxLines = 1)
+            // tools that act on the whole photo
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip(
+                    if (crop.isFull) "Cortar" else "Cortada", onCrop,
+                    background = if (crop.isFull) Color(0xF0F4F3F8) else Palette.accentSoft,
+                    color = if (crop.isFull) Palette.ink else Palette.accentDeep,
+                    leading = { Icon(Icons.crop, if (crop.isFull) Palette.ink else Palette.accentDeep, size = 18.dp) },
+                )
+            }
+            Row(
+                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xF0F4F3F8)).tap(onClick = onClose)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.up, Palette.ink, size = 16.dp)
+                Txt("Mostrar os controles", Ty.labelStrong, maxLines = 1)
+            }
         }
     }
 }
