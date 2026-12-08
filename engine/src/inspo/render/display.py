@@ -229,6 +229,14 @@ def vibrance(ratio: np.ndarray, amount: float, cast_weight: float = 0.0) -> np.n
     return rel * cast if cast is not None else rel
 
 
+def film_vibrance(rgb: np.ndarray, amount: float, cast_weight: float) -> np.ndarray:
+    """[`vibrance`] on scene-linear RGB before the film table: colour ratios to the RMS of the
+    channels get the purity gain, and the RMS (the brightness) is kept."""
+    norm = np.sqrt(np.mean(np.maximum(rgb, 0.0) ** 2, axis=-1, keepdims=True))
+    norm = np.maximum(norm, np.float32(1e-10))
+    return (vibrance(rgb / norm, amount, cast_weight) * norm).astype(np.float32)
+
+
 def _chroma(ws, params):
     rgb = apply_matrix(ws, OUTPUT_SPACES[params.output_space])
     oog = _oog_pct(rgb)
@@ -404,6 +412,8 @@ def _lut(ws, params):
     rgb = ws
     if params.glow_tint > 0.0 or params.glow_bloom > 0.0 or params.scene_neutralize > 0.0:
         rgb = light_spill(rgb, _ACESCG_Y, params)
+    if params.chroma_vibrance > 0.0:
+        rgb = film_vibrance(rgb, params.chroma_vibrance, params.chroma_vibrance_cast)
     lut = load_lut(params.lut_file)
     out = apply_lut(rgb, lut)
     out = restore_light_colour(np.clip(out, 0.0, 1.0), rgb, params, lut, _ACESCG_Y)

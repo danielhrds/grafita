@@ -122,10 +122,10 @@ SPECS: dict[str, Spec] = {
         1.0, 0.0, 2.0, "chroma: purity gain for all colours before the curve (1 = unchanged)"
     ),
     "chroma_vibrance": Spec(
-        0.0, 0.0, 2.0, "chroma: extra purity for faint colours, little for saturated ones"
+        0.0, 0.0, 2.0, "chroma, lut: extra purity for faint colours, little for saturated ones"
     ),
     "chroma_vibrance_cast": Spec(
-        1.0, 0.0, 1.0, "chroma: vibrance measured from the scene cast (1) or from neutral (0)"
+        1.0, 0.0, 1.0, "chroma, lut: vibrance measured from the scene cast (1) or from neutral (0)"
     ),
     "scene_neutralize": Spec(
         0.0,
