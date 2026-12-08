@@ -147,8 +147,28 @@ class Engine(private val context: Context) {
     }
 
     /**
-     * Renders at full resolution, or reduced when the full render does not fit in memory, and
-     * saves a JPEG in Pictures/inspo.
+     * Moves the `cw` × `ch` RGBA block at (x, y) of a `w` pixels wide image to the start of
+     * the buffer, row after row. Each row lands at or before where it was read, and is read
+     * whole before it is written, so the copy can share the buffer.
+     */
+    private fun compact(buf: ByteBuffer, w: Int, x: Int, y: Int, cw: Int, ch: Int) {
+        val row = ByteArray(cw * 4)
+        for (r in 0 until ch) {
+            buf.position(((y + r) * w + x) * 4)
+            buf.get(row)
+            buf.position(r * cw * 4)
+            buf.put(row)
+        }
+        buf.position(0)
+        buf.limit(cw * ch * 4)
+    }
+
+    /** Width and height of a full-size export. */
+    suspend fun fullSize(): Pair<Int, Int> = withContext(thread) { exportSize(0) }
+
+    /**
+     * Renders at full resolution, or reduced when the full render does not fit in memory, cuts
+     * out the crop and saves a JPEG in Pictures/inspo.
      */
     suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
         withContext(thread) {
@@ -158,7 +178,10 @@ class Engine(private val context: Context) {
             val (pb, pn) = utf8(overrides(params))
             val t = System.nanoTime()
             if (Native.export(handle, pb, pn, out, long) < 0) throw error()
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            // the whole frame is rendered, so effects that reach across it look as in the preview
+            val (x, y, cw, ch) = settings.crop.pixels(w, h).toList()
+            if (cw != w || ch != h) compact(out, w, x, y, cw, ch)
+            val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
             out.rewind()
             bmp.copyPixelsFromBuffer(out)
             val now = java.time.ZonedDateTime.now()
@@ -176,11 +199,11 @@ class Engine(private val context: Context) {
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
             bmp.recycle()
             runCatching {
-                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, w, h, settings, now) }
+                resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, cw, ch, settings, now) }
             }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
-            Exported("$name.jpg", (System.nanoTime() - t) / 1e9, w, h, long > 0)
+            Exported("$name.jpg", (System.nanoTime() - t) / 1e9, cw, ch, long > 0)
         }
 
     /**

@@ -67,10 +67,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
 import io.github.danielhrds.inspo.CameraWhite
+import io.github.danielhrds.inspo.Crop
 import io.github.danielhrds.inspo.DRAG_LONG_SIDE
 import io.github.danielhrds.inspo.EditState
 import io.github.danielhrds.inspo.Engine
@@ -148,6 +153,9 @@ fun Editor(
     LaunchedEffect(uri) {
         busy = true
         edit.manual.clear()
+        edit.crop = Crop.FULL
+        edit.cropRatio = 0
+        edit.cropFlipped = false
         try {
             val t = System.nanoTime()
             openWith(edit.values())
@@ -260,6 +268,7 @@ fun Editor(
         toast?.let { Log.i("inspo", it); if (!it.endsWith("…")) { delay(3500); toast = null } }
     }
 
+    val fullSize by produceState<Pair<Int, Int>?>(null, opened) { if (opened > 0) value = runCatching { engine.fullSize() }.getOrNull() }
     val zoom = remember { ZoomState() }
     LaunchedEffect(uri) { zoom.reset() }
     BackHandler(enabled = ui.nothingOpen && !zoom.zoomed) { onBack() }
@@ -288,9 +297,8 @@ fun Editor(
         ) {
             val bmp = versionBmp ?: frame?.bmp
             if (bmp != null) {
-                val image = remember(bmp, frame?.n) { bmp.asImageBitmap() }
                 Image(
-                    image, "Prévia da foto",
+                    croppedPainter(bmp, frame?.n ?: 0, edit.crop), "Prévia da foto",
                     Modifier.zoomable(zoom).clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
                         detectTapGestures {
                             if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
@@ -318,10 +326,17 @@ fun Editor(
         }
 
         if (ui.fullscreen) Fullscreen(
-            bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0,
+            bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0, crop = edit.crop,
             version = shownVersion, holding = holding, loading = loadingVersion,
             onVersion = { shownVersion = it }, onHold = { holding = it },
             onClose = { ui.fullscreen = false; shownVersion = Version.Edited },
+        )
+
+        if (ui.cropping) CropScreen(
+            bmp = frame?.bmp, n = frame?.n ?: 0,
+            start = edit.crop, startRatio = edit.cropRatio, startFlipped = edit.cropFlipped, full = fullSize,
+            onDone = { c, r, f -> edit.crop = c; edit.cropRatio = r; edit.cropFlipped = f; ui.cropping = false },
+            onCancel = { ui.cropping = false },
         )
 
         Sheets(ui, edit, store, onDrag = { dragging = it })
@@ -407,6 +422,8 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleAction(Icons.layers, "Sets: $activeSets ativos", { ui.panel = Panel.Sets }, false, tinted = activeSets > 0, badge = activeSets)
+            Spacer(Modifier.width(8.dp))
+            CircleAction(Icons.crop, if (edit.crop.isFull) "Cortar" else "Cortar: foto cortada", { ui.cropping = true }, false, tinted = !edit.crop.isFull)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (ui.advanced) Txt("Todos os controles", Ty.heading, maxLines = 1)
                 else Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.handle))
@@ -605,6 +622,7 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
 private fun Fullscreen(
     bmp: Bitmap?,
     n: Int,
+    crop: Crop,
     version: Version,
     holding: Boolean,
     loading: Boolean,
@@ -633,8 +651,7 @@ private fun Fullscreen(
         contentAlignment = Alignment.Center,
     ) {
         if (bmp != null) {
-            val image = remember(bmp, n) { bmp.asImageBitmap() }
-            Image(image, "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.FillWidth)
+            Image(croppedPainter(bmp, n, crop), "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.FillWidth)
         }
         if (!zoom.zoomed) Column(
             Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
@@ -664,5 +681,15 @@ private fun Fullscreen(
             Icon(Icons.up, Palette.ink, size = 16.dp)
             Txt("Mostrar os controles", Ty.labelStrong, maxLines = 1)
         }
+    }
+}
+
+/** The kept part of `bmp`, drawn from the bitmap itself without a copy. */
+@Composable
+private fun croppedPainter(bmp: Bitmap, n: Int, crop: Crop): Painter {
+    val image = remember(bmp, n) { bmp.asImageBitmap() }
+    return remember(image, crop) {
+        val (x, y, w, h) = crop.pixels(bmp.width, bmp.height).toList()
+        BitmapPainter(image, IntOffset(x, y), IntSize(w, h))
     }
 }

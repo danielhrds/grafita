@@ -70,11 +70,12 @@ class EditorUi(val store: LookStore) {
     /** the control the panel shows; its section or stage follows from it */
     var selected by mutableStateOf("exposure_ev")
     var fullscreen by mutableStateOf(false)
+    var cropping by mutableStateOf(false)
     /** the preset a dialog is about: to switch to, rename or delete */
     var target by mutableStateOf<Preset?>(null)
     var menuFor by mutableStateOf<String?>(null)
 
-    val nothingOpen get() = panel == Panel.None && !fullscreen
+    val nothingOpen get() = panel == Panel.None && !fullscreen && !cropping
 
     fun switchTo(p: Preset) {
         edit.preset = p

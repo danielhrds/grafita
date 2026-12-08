@@ -115,6 +115,7 @@ object Icons {
     val warn = icon("warn", "M12 9v4M12 17h0.01", "M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z")
     val save = icon("save", "M5 3h11l3 3v15H5z", "M8 3v6h8V3M8 21v-7h8v7")
     val check = icon("check", "M5 12l5 5 9-10")
+    val crop = icon("crop", "M6 2v14a2 2 0 0 0 2 2h14", "M18 22V8a2 2 0 0 0-2-2H2")
     val reset = icon("reset", "M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5", "M3.5 3.5v5h5")
     val external = icon("external", "M14 4h6v6M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5")
 }

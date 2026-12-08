@@ -133,6 +133,10 @@ class EditState(preset: Preset) {
     /** parameter -> id of the only set that counts for it (absent: all sets add up) */
     val only = mutableStateMapOf<String, String>()
     val manual = mutableStateMapOf<String, Float>()
+    /** the part of the frame kept, with the shape picked for it in the crop screen */
+    var crop by mutableStateOf(Crop.FULL)
+    var cropRatio by mutableStateOf(0)
+    var cropFlipped by mutableStateOf(false)
 
     private fun setsFor(key: String) = active.filter { it.enabled && it.set.offsets.containsKey(key) }
 
@@ -166,7 +170,7 @@ class EditState(preset: Preset) {
     fun settings(source: String) = RenderSettings(
         values(), preset.name,
         active.map { Triple(it.set.id, it.amount, it.enabled) },
-        manual.filterValues { abs(it) > 1e-6f }, source,
+        manual.filterValues { abs(it) > 1e-6f }, source, crop = crop,
     )
 
     fun layersText(): String =

@@ -135,10 +135,10 @@ fun Viewer(photo: Photo, store: LookStore, onClose: () -> Unit) {
 private fun summary(s: RenderSettings): String {
     val sets = s.sets.count { it.third }
     val manual = s.manual.size
-    return listOf(
+    return (listOf(
         "Preset ${s.preset}",
         "$sets ${if (sets == 1) "set" else "sets"}",
         "$manual ${if (manual == 1) "ajuste manual" else "ajustes manuais"}",
         "${s.values.size} controles gravados",
-    ).joinToString(" · ")
+    ) + listOfNotNull(if (s.crop.isFull) null else "cortada")).joinToString(" · ")
 }

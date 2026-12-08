@@ -115,6 +115,8 @@ class RenderSettings(
     val source: String,
     /** when the photo was taken, as EXIF writes it */
     val taken: String = "",
+    /** the part of the frame kept */
+    val crop: Crop = Crop.FULL,
 ) {
     /** `key=value` fields separated by `; `, ASCII only. */
     fun text(taken: String = this.taken): String = buildList {
@@ -124,6 +126,7 @@ class RenderSettings(
         add("preset=${enc(preset)}")
         sets.forEach { (id, amount, on) -> add("set=${enc(id)},$amount,${if (on) "on" else "off"}") }
         manual.forEach { (k, v) -> add("manual=$k,$v") }
+        if (!crop.isFull) add("crop=${crop.text()}")
         Specs.all.forEach { s -> values[s.key]?.let { add("${s.key}=$it") } }
     }.joinToString("; ")
 
@@ -142,10 +145,12 @@ class RenderSettings(
             var preset = ""
             var source = ""
             var taken = ""
+            var crop = Crop.FULL
             for ((k, v) in fields) when (k) {
                 "source" -> source = dec(v)
                 "preset" -> preset = dec(v)
                 "taken" -> taken = dec(v)
+                "crop" -> Crop.parse(v)?.let { crop = it }
                 "set" -> v.split(',').takeIf { it.size == 3 }?.let { f ->
                     f[1].toFloatOrNull()?.let { sets += Triple(dec(f[0]), it, f[2] == "on") }
                 }
@@ -154,7 +159,7 @@ class RenderSettings(
                 }
                 else -> if (k in Specs.byKey) v.toFloatOrNull()?.let { values[k] = it }
             }
-            return RenderSettings(values, preset, sets, manual, source, taken)
+            return RenderSettings(values, preset, sets, manual, source, taken, crop)
         }
     }
 }
