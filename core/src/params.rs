@@ -117,6 +117,10 @@ params! {
     finish_contrast: 0.0, -2.0, 2.0, "", Finish;
     finish_pivot: 0.35, 0.1, 0.7, "", Finish;
     finish_highlight_warmth: 0.0, -0.05, 0.05, "", Finish;
+    finish_shadow_warmth: 0.0, -0.05, 0.05, "", Finish;
+    finish_shadow_tint: 0.0, -0.05, 0.05, "", Finish;
+    finish_shadows: 0.0, -0.2, 0.2, "", Finish;
+    finish_hue: 0.0, -60.0, 60.0, "deg", Finish;
     finish_saturation: 1.0, 0.0, 1.5, "x", Finish;
     finish_soften: 0.0, 0.0, 1.0, "", Finish;
     finish_soften_radius: 3.0, 0.5, 10.0, "px4k", Finish;

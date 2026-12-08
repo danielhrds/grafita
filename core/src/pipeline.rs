@@ -159,6 +159,10 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             p.finish_contrast,
             p.finish_pivot,
             p.finish_highlight_warmth,
+            p.finish_shadow_warmth,
+            p.finish_shadow_tint,
+            p.finish_shadows,
+            p.finish_hue,
             p.finish_saturation,
             p.finish_soften,
         ],
@@ -457,6 +461,8 @@ mod tests {
             (5, 2.0),
             (6, 1.2),
             (7, 0.9),
+            (8, 0.9),
+            (9, 1.1),
         ] {
             match step {
                 0 => {}
@@ -469,7 +475,15 @@ mod tests {
                 4 => p.light_chroma = 1.0,
                 5 => p.highlight_compress_radius = 0.05,
                 6 => p.chroma_vibrance = 1.5,
-                _ => p.chroma_vibrance_cast = 0.5,
+                7 => p.chroma_vibrance_cast = 0.5,
+                8 => {
+                    p.finish_shadows = 0.15;
+                    p.finish_hue = 20.0;
+                }
+                _ => {
+                    p.finish_shadow_warmth = 0.03;
+                    p.finish_shadow_tint = -0.02;
+                }
             }
             pv.set_exposure(gain);
             check(&mut pv, &p, base, gain);

@@ -1,6 +1,6 @@
 //! Finishing adjustments on the display-encoded sRGB image, in Oklab (see the reference
-//! engine's `render/finish.py`): soften, saturation, highlight warmth, mid-tone darkening and
-//! an S curve on lightness around a pivot.
+//! engine's `render/finish.py`): soften, saturation, hue, highlight and shadow colour, mid-tone
+//! darkening, shadow opening and an S curve on lightness around a pivot.
 
 use std::sync::LazyLock;
 
@@ -13,12 +13,22 @@ use crate::resample::{box_radius, gaussian_blur, gaussian_blur_exact};
 const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
 const MID_B: f32 = 1.8;
+const SH_B: f32 = 3.5;
 
 /// Mid-tone darkening shape over lightness, peaking at 1.
 static MID_SHAPE: LazyLock<Curve> = LazyLock::new(|| {
     let norm = mid_norm() as f64;
     Curve::new(|t| norm * t.powf(MID_C as f64) * (1.0 - t).powf(MID_B as f64))
 });
+
+/// Shadow opening shape over lightness, L (1 - L)^3.5 scaled to peak at 1 (L 0.22).
+#[inline(always)]
+fn shadows_shape(l: f32) -> f32 {
+    let peak = 1.0 / (1.0 + SH_B);
+    let norm = 1.0 / (peak * (1.0 - peak).powf(SH_B));
+    let t = l.clamp(0.0, 1.0);
+    norm * t * (1.0 - t).powf(SH_B)
+}
 
 fn mid_norm() -> f32 {
     let peak = MID_C as f64 / (MID_C as f64 + MID_B as f64);
@@ -36,12 +46,19 @@ pub fn s_curve(l: f32, k: f32, p: f32) -> f32 {
     }
 }
 
-pub fn active(p: &Params) -> bool {
+fn tone_active(p: &Params) -> bool {
     p.finish_mid_darken > 0.0
         || p.finish_contrast != 0.0
         || p.finish_highlight_warmth != 0.0
+        || p.finish_shadow_warmth != 0.0
+        || p.finish_shadow_tint != 0.0
+        || p.finish_shadows != 0.0
+        || p.finish_hue != 0.0
         || p.finish_saturation != 1.0
-        || p.finish_soften > 0.0
+}
+
+pub fn active(p: &Params) -> bool {
+    tone_active(p) || p.finish_soften > 0.0
 }
 
 /// The blur `finish_soften` mixes in, or None when soften is off or the blur too small.
@@ -93,11 +110,9 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
             }
         });
     }
-    let tone = p.finish_mid_darken > 0.0
-        || p.finish_contrast != 0.0
-        || p.finish_highlight_warmth != 0.0
-        || p.finish_saturation != 1.0;
-    if tone {
+    if tone_active(p) {
+        let (hs, hc) = (p.finish_hue as f64).to_radians().sin_cos();
+        let (hs, hc) = (hs as f32, hc as f32);
         let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
         let mid = (p.finish_mid_darken > 0.0).then(|| &*MID_SHAPE);
         update_px::<3, _>(&mut out.data, |_, px| {
@@ -107,11 +122,24 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
                 lab[1] *= p.finish_saturation;
                 lab[2] *= p.finish_saturation;
             }
+            if p.finish_hue != 0.0 {
+                let (a, b) = (lab[1], lab[2]);
+                lab[1] = a * hc - b * hs;
+                lab[2] = a * hs + b * hc;
+            }
             if p.finish_highlight_warmth != 0.0 {
                 lab[2] += p.finish_highlight_warmth * smoothstep(0.55, 0.85, l);
             }
+            if p.finish_shadow_warmth != 0.0 || p.finish_shadow_tint != 0.0 {
+                let w = 1.0 - smoothstep(0.1, 0.5, l);
+                lab[1] += p.finish_shadow_tint * w;
+                lab[2] += p.finish_shadow_warmth * w;
+            }
             if let Some(mid) = &mid {
                 lab[0] = l - p.finish_mid_darken * mid.at(l);
+            }
+            if p.finish_shadows != 0.0 {
+                lab[0] += p.finish_shadows * shadows_shape(lab[0]);
             }
             if p.finish_contrast != 0.0 {
                 lab[0] = s_curve(lab[0], k, p.finish_pivot);
@@ -143,6 +171,26 @@ mod tests {
         let peak = MID_C / (MID_C + MID_B);
         let shape = n * peak.powf(MID_C) * (1.0 - peak).powf(MID_B);
         assert!((shape - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn shadows_shape_holds_ends_and_peaks_at_one() {
+        assert_eq!(shadows_shape(0.0), 0.0);
+        assert_eq!(shadows_shape(1.0), 0.0);
+        assert!((shadows_shape(1.0 / 4.5) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn hue_and_shadows_keep_neutrals_neutral() {
+        let img = Image::from_vec(3, 1, vec![0.05, 0.05, 0.05, 0.3, 0.3, 0.3, 0.8, 0.8, 0.8]);
+        let mut p = Params::default();
+        p.finish_hue = 40.0;
+        p.finish_shadows = 0.2;
+        let out = apply(&img, &p);
+        for px in out.data.chunks(3) {
+            assert!((px[0] - px[1]).abs() < 1e-3 && (px[1] - px[2]).abs() < 1e-3, "{px:?}");
+        }
+        assert!(out.data[0] > 0.05, "shadows open");
     }
 
     #[test]
