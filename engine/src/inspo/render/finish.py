@@ -14,6 +14,12 @@ grain. All work in Oklab of the output space and are off at their defaults.
   level the curve turns around: a high pivot darkens more of the frame as contrast rises.
   Applied after ``finish_mid_darken``; chroma is kept.
 - ``finish_highlight_warmth``: adds this much Oklab b above L 0.55, fully from L 0.85.
+- ``finish_shadow_warmth`` and ``finish_shadow_tint``: add this much Oklab b and a below L 0.5,
+  fully below L 0.1 (a colour balance of the blacks).
+- ``finish_shadows``: adds s * S(L) to lightness, S(L) = L (1 - L)^3.5 scaled to peak at 1
+  (L 0.22): shadows open (s > 0) or close (s < 0) while black and white stay. Applied after
+  ``finish_mid_darken`` and before the contrast curve.
+- ``finish_hue``: turns Oklab (a, b) by this many degrees; neutrals stay.
 - ``finish_saturation``: scales Oklab (a, b).
 - ``finish_soften``: takes away this share of the detail finer than ``finish_soften_radius``
   (a blur sigma in pixels of a 4000 px long side, scaled with the frame).
@@ -30,9 +36,32 @@ _MID_PEAK = _MID_C / (_MID_C + _MID_B)
 _MID_NORM = 1.0 / (_MID_PEAK**_MID_C * (1.0 - _MID_PEAK) ** _MID_B)
 
 
+_SH_B = 3.5
+_SH_PEAK = 1.0 / (1.0 + _SH_B)
+_SH_NORM = 1.0 / (_SH_PEAK * (1.0 - _SH_PEAK) ** _SH_B)
+
+
 def mid_darken_shape(lum: np.ndarray) -> np.ndarray:
     t = np.clip(lum, 0.0, 1.0)
     return _MID_NORM * t**_MID_C * (1.0 - t) ** _MID_B
+
+
+def shadows_shape(lum: np.ndarray) -> np.ndarray:
+    t = np.clip(lum, 0.0, 1.0)
+    return (_SH_NORM * t * (1.0 - t) ** _SH_B).astype(np.float32)
+
+
+def _tone_active(params) -> bool:
+    return (
+        params.finish_mid_darken > 0.0
+        or params.finish_contrast != 0.0
+        or params.finish_highlight_warmth != 0.0
+        or params.finish_shadow_warmth != 0.0
+        or params.finish_shadow_tint != 0.0
+        or params.finish_shadows != 0.0
+        or params.finish_hue != 0.0
+        or params.finish_saturation != 1.0
+    )
 
 
 def s_curve(lum: np.ndarray, contrast: float, pivot: float) -> np.ndarray:
@@ -46,11 +75,7 @@ def s_curve(lum: np.ndarray, contrast: float, pivot: float) -> np.ndarray:
 
 def finish_active(params) -> bool:
     return (
-        params.finish_mid_darken > 0.0
-        or params.finish_contrast != 0.0
-        or params.finish_highlight_warmth != 0.0
-        or params.finish_saturation != 1.0
-        or params.finish_soften > 0.0
+        _tone_active(params) or params.finish_soften > 0.0
     )
 
 
@@ -69,22 +94,29 @@ def finish(img: np.ndarray, params) -> np.ndarray:
         if sigma >= 0.3:
             blur = gaussian_blur(np.ascontiguousarray(img, np.float32), sigma)
             out = img + np.float32(params.finish_soften) * (blur - img)
-    if (
-        params.finish_mid_darken > 0.0
-        or params.finish_contrast != 0.0
-        or params.finish_highlight_warmth != 0.0
-        or params.finish_saturation != 1.0
-    ):
+    if _tone_active(params):
         lab = linear_to_oklab(
             srgb_eotf(np.clip(out, 0.0, 1.0)).astype(np.float32), params.output_space
         )
-        lum = lab[..., 0]
+        lum = lab[..., 0].copy()
         if params.finish_saturation != 1.0:
             lab[..., 1:] *= np.float32(params.finish_saturation)
+        if params.finish_hue != 0.0:
+            t = np.deg2rad(params.finish_hue)
+            c, s = np.float32(np.cos(t)), np.float32(np.sin(t))
+            a, b = lab[..., 1].copy(), lab[..., 2].copy()
+            lab[..., 1] = a * c - b * s
+            lab[..., 2] = a * s + b * c
         if params.finish_highlight_warmth != 0.0:
             lab[..., 2] += np.float32(params.finish_highlight_warmth) * _smoothstep(0.55, 0.85, lum)
+        if params.finish_shadow_warmth != 0.0 or params.finish_shadow_tint != 0.0:
+            w = 1.0 - _smoothstep(0.1, 0.5, lum)
+            lab[..., 1] += np.float32(params.finish_shadow_tint) * w
+            lab[..., 2] += np.float32(params.finish_shadow_warmth) * w
         if params.finish_mid_darken > 0.0:
             lab[..., 0] = lum - np.float32(params.finish_mid_darken) * mid_darken_shape(lum)
+        if params.finish_shadows != 0.0:
+            lab[..., 0] += np.float32(params.finish_shadows) * shadows_shape(lab[..., 0])
         if params.finish_contrast != 0.0:
             lab[..., 0] = s_curve(lab[..., 0], params.finish_contrast, params.finish_pivot)
         lin = oklab_to_linear(lab, params.output_space)

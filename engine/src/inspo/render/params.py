@@ -254,6 +254,16 @@ SPECS: dict[str, Spec] = {
     "finish_highlight_warmth": Spec(
         0.0, -0.06, 0.06, "finish: Oklab b added to highlights (L 0.55 to 0.85 and above)"
     ),
+    "finish_shadow_warmth": Spec(
+        0.0, -0.06, 0.06, "finish: Oklab b added to shadows (full below L 0.1, none from L 0.5)"
+    ),
+    "finish_shadow_tint": Spec(
+        0.0, -0.06, 0.06, "finish: Oklab a added to shadows (full below L 0.1, none from L 0.5)"
+    ),
+    "finish_shadows": Spec(
+        0.0, -0.2, 0.2, "finish: Oklab L added at the shadow peak (L 0.22); black and white stay"
+    ),
+    "finish_hue": Spec(0.0, -60.0, 60.0, "finish: rotation of Oklab (a, b), in degrees"),
     "finish_saturation": Spec(1.0, 0.0, 2.0, "finish: scale of Oklab chroma"),
     "finish_contrast": Spec(
         0.0, -4.0, 4.0, "finish: S-curve contrast on lightness; black, white and pivot stay"
@@ -378,6 +388,10 @@ class RenderParams:
     light_floor: float = SPECS["light_floor"].default
     finish_mid_darken: float = SPECS["finish_mid_darken"].default
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
+    finish_shadow_warmth: float = SPECS["finish_shadow_warmth"].default
+    finish_shadow_tint: float = SPECS["finish_shadow_tint"].default
+    finish_shadows: float = SPECS["finish_shadows"].default
+    finish_hue: float = SPECS["finish_hue"].default
     finish_saturation: float = SPECS["finish_saturation"].default
     finish_contrast: float = SPECS["finish_contrast"].default
     finish_pivot: float = SPECS["finish_pivot"].default
