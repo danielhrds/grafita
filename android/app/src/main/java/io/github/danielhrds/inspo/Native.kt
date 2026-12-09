@@ -1,5 +1,6 @@
 package io.github.danielhrds.inspo
 
+import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
 /** The Rust render core (libinspo.so). Buffers must be direct; calls must not overlap. */
@@ -26,9 +27,12 @@ object Native {
         handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer, view: Int,
     ): Long
 
-    /** Microseconds taken, or -1. */
+    /** Renders a band of rows at a time, each peaking near `budget` bytes, and writes the part
+     *  of the image at (`x`, `y`) as large as `bitmap` (RGBA 8888) into it. Microseconds taken,
+     *  or -1. */
     external fun export(
-        handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer, longSide: Int,
+        handle: Long, params: ByteBuffer, paramsLen: Int, bitmap: Bitmap, longSide: Int,
+        x: Int, y: Int, budget: Long,
     ): Long
 
     /** Upright export size for a long side of at most `longSide` (0: full), as width shl 32 or height. */

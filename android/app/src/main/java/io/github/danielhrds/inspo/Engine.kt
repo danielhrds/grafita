@@ -132,40 +132,24 @@ class Engine(private val context: Context) {
     }
 
     /**
-     * The long side to export at: 0 (full size) when the render fits in the memory free now,
-     * otherwise the largest that does. A render needs about [RENDER_BYTES_PER_PIXEL] of native
-     * memory per output pixel, and the RGBA pixels come from the Java heap.
+     * The long side to export at: 0 (full size) when the export fits in the memory free now,
+     * otherwise the largest that does. The render goes a band of rows at a time, so it needs
+     * [BAND_BUDGET] for the band, [FRAME_BYTES_PER_PIXEL] per pixel of the frame for what is
+     * kept for all of it, and 4 bytes per pixel of the crop for the bitmap; a reduced export
+     * also holds the reduced frame, [REDUCED_BYTES_PER_PIXEL] per pixel.
      */
-    private fun exportLongSide(): Int {
+    private fun exportLongSide(crop: Crop): Int {
         val (w, h) = exportSize(0)
         val px = w.toLong() * h
+        val (_, _, cw, ch) = crop.pixels(w, h).toList()
+        val share = cw.toDouble() * ch / px
         val mem = ActivityManager.MemoryInfo()
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mem)
-        val rt = Runtime.getRuntime()
-        val heap = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
-        val fit = minOf(
-            MEMORY_SHARE * mem.availMem / RENDER_BYTES_PER_PIXEL,
-            MEMORY_SHARE * heap / 4,
-        )
-        if (px <= fit) return 0
+        val free = MEMORY_SHARE * mem.availMem - BAND_BUDGET
+        if (px * (FRAME_BYTES_PER_PIXEL + 4 * share) <= free) return 0
+        val fit = free / (FRAME_BYTES_PER_PIXEL + REDUCED_BYTES_PER_PIXEL + 4 * share)
+        if (fit <= 0) throw Exception("not enough memory to export")
         return (maxOf(w, h) * sqrt(fit / px)).toInt()
-    }
-
-    /**
-     * Moves the `cw` × `ch` RGBA block at (x, y) of a `w` pixels wide image to the start of
-     * the buffer, row after row. Each row lands at or before where it was read, and is read
-     * whole before it is written, so the copy can share the buffer.
-     */
-    private fun compact(buf: ByteBuffer, w: Int, x: Int, y: Int, cw: Int, ch: Int) {
-        val row = ByteArray(cw * 4)
-        for (r in 0 until ch) {
-            buf.position(((y + r) * w + x) * 4)
-            buf.get(row)
-            buf.position(r * cw * 4)
-            buf.put(row)
-        }
-        buf.position(0)
-        buf.limit(cw * ch * 4)
     }
 
     /** Width and height of a full-size export. */
@@ -177,18 +161,19 @@ class Engine(private val context: Context) {
      */
     suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
         withContext(thread) {
-            val long = exportLongSide()
+            val long = exportLongSide(settings.crop)
             val (w, h) = exportSize(long)
-            val out = direct(w * h * 4)
             val (pb, pn) = utf8(overrides(params))
             val t = System.nanoTime()
-            if (Native.export(handle, pb, pn, out, long) < 0) throw error()
             // the whole frame is rendered, so effects that reach across it look as in the preview
             val (x, y, cw, ch) = settings.crop.pixels(w, h).toList()
-            if (cw != w || ch != h) compact(out, w, x, y, cw, ch)
             val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
-            out.rewind()
-            bmp.copyPixelsFromBuffer(out)
+            val us = Native.export(handle, pb, pn, bmp, long, x, y, BAND_BUDGET)
+            if (us < 0) {
+                bmp.recycle()
+                throw error()
+            }
+            android.util.Log.i("inspo", "export %d x %d (long side %d): render %.2f s".format(cw, ch, long, us / 1e6))
             val now = java.time.ZonedDateTime.now()
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
@@ -239,9 +224,13 @@ class Engine(private val context: Context) {
     }
 
     companion object {
-        /** Peak native memory of an export per output pixel: about 89 bytes measured for a full
-         *  24 MP render, 108 for a 200 MP photo reduced to 24 MP (the reduction included). */
-        const val RENDER_BYTES_PER_PIXEL = 110.0
+        /** Memory for the band being rendered (see `pipeline::band_rows`). */
+        const val BAND_BUDGET = 1L shl 30
+        /** What an export keeps for the whole frame, per pixel: the reduced halation, highlight
+         *  and grain fields come to about 1 byte. */
+        const val FRAME_BYTES_PER_PIXEL = 2.0
+        /** The reduced camera frame of a reduced export, per pixel. */
+        const val REDUCED_BYTES_PER_PIXEL = 12.0
         /** Share of the free memory an export may take. */
         const val MEMORY_SHARE = 0.75
     }

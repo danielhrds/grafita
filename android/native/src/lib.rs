@@ -306,7 +306,11 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         }
         let t_frame = t.elapsed();
         v.preview.set_exposure(exposure_gain(&exposure, &p));
-        let auto = format!("{} {}", exposure.auto_ev(&p), exposure.auto_limited(&p) as u8);
+        let auto = format!(
+            "{} {}",
+            exposure.auto_ev(&p),
+            exposure.auto_limited(&p) as u8
+        );
         let (img, first) = v.preview.render(&p);
         let t_render = t.elapsed();
         to_rgba(img, out)?;
@@ -342,13 +346,89 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_exportSize(
             n if n > 0 => pipeline::downscaled_size(w, ht, n as usize),
             _ => (w, ht),
         };
-        let (w, ht) = if (5..=8).contains(&s.md.orientation) { (ht, w) } else { (w, ht) };
+        let (w, ht) = if (5..=8).contains(&s.md.orientation) {
+            (ht, w)
+        } else {
+            (w, ht)
+        };
         Ok(((w as i64) << 32) | ht as i64)
     })
 }
 
+#[repr(C)]
+struct BitmapInfo {
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: i32,
+    flags: u32,
+}
+
+const BITMAP_RGBA_8888: i32 = 1;
+
+#[link(name = "jnigraphics")]
+unsafe extern "C" {
+    fn AndroidBitmap_getInfo(env: Env, bitmap: Obj, info: *mut BitmapInfo) -> i32;
+    fn AndroidBitmap_lockPixels(env: Env, bitmap: Obj, pixels: *mut *mut c_void) -> i32;
+    fn AndroidBitmap_unlockPixels(env: Env, bitmap: Obj) -> i32;
+}
+
+/// The pixels of an RGBA_8888 Bitmap, locked until dropped.
+struct Locked {
+    env: Env,
+    bitmap: Obj,
+    pixels: *mut u8,
+    width: usize,
+    height: usize,
+    stride: usize,
+}
+
+impl Locked {
+    unsafe fn new(env: Env, bitmap: Obj) -> Result<Self, String> {
+        let mut info = BitmapInfo {
+            width: 0,
+            height: 0,
+            stride: 0,
+            format: 0,
+            flags: 0,
+        };
+        if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 {
+            return Err("not a bitmap".into());
+        }
+        if info.format != BITMAP_RGBA_8888 {
+            return Err(format!("bitmap format {} is not RGBA 8888", info.format));
+        }
+        let mut pixels = std::ptr::null_mut();
+        if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels) } != 0 || pixels.is_null() {
+            return Err("bitmap pixels could not be locked".into());
+        }
+        Ok(Self {
+            env,
+            bitmap,
+            pixels: pixels as *mut u8,
+            width: info.width as usize,
+            height: info.height as usize,
+            stride: info.stride as usize,
+        })
+    }
+
+    /// Row `y` of the bitmap.
+    fn row(&mut self, y: usize) -> &mut [u8] {
+        assert!(y < self.height);
+        unsafe { std::slice::from_raw_parts_mut(self.pixels.add(y * self.stride), self.width * 4) }
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        unsafe { AndroidBitmap_unlockPixels(self.env, self.bitmap) };
+    }
+}
+
 /// Renders the image, at full resolution or reduced so its long side is at most `long_side`
-/// (when above 0), into RGBA pixels. Returns microseconds, or -1.
+/// (when above 0), a band of rows at a time, and writes the part of it that starts at
+/// (`x`, `y`) and is as large as `bitmap` into `bitmap`. Each band peaks near `budget` bytes.
+/// Returns microseconds, or -1.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     env: Env,
@@ -356,24 +436,69 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     h: i64,
     params_buf: Obj,
     params_len: i32,
-    out_buf: Obj,
+    bitmap: Obj,
     long_side: i32,
+    x: i32,
+    y: i32,
+    budget: i64,
 ) -> i64 {
     guard(-1, || {
         let t = Instant::now();
         let s = session(h)?;
-        let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
+        let pb = unsafe { direct(env, params_buf)? };
         let p = params(s, text(pb, params_len)?)?;
+        let mut out = unsafe { Locked::new(env, bitmap)? };
         let long = long_side as usize;
-        let ws = if long_side > 0 && long < s.lin.width.max(s.lin.height) {
-            let small = pipeline::downscale(&s.lin, long);
-            scene_frame(&s.md, s.exposure.auto_ev(&p), &small, &p)
-        } else {
-            scene_frame(&s.md, s.exposure.auto_ev(&p), &s.lin, &p)
-        };
-        let img = pipeline::render_seeded(&ws, &p, &s.lut, s.seed);
-        drop(ws);
-        to_rgba(&img, out)?;
+        let small = (long_side > 0 && long < s.lin.width.max(s.lin.height))
+            .then(|| pipeline::downscale(&s.lin, long));
+        let lin = small.as_ref().unwrap_or(&s.lin);
+        let (m, _, _) = scene::scene_matrix(&s.md, &p, s.exposure.auto_ev(&p));
+        let orientation = s.md.orientation;
+        let (w, ht) = scene::oriented_size(lin, orientation);
+        let (x, y) = (x.max(0) as usize, y.max(0) as usize);
+        if x + out.width > w || y + out.height > ht {
+            return Err(format!(
+                "a {} x {} bitmap at ({x}, {y}) does not fit in {w} x {ht}",
+                out.width, out.height
+            ));
+        }
+        let source =
+            |y0: usize, y1: usize| scene::apply_matrix_oriented_rows(lin, &m, orientation, y0, y1);
+        let band = pipeline::band_rows(w, ht, &p, budget.max(0) as usize);
+        let (cw, ch) = (out.width, out.height);
+        pipeline::render_bands(
+            w,
+            ht,
+            &source,
+            &p,
+            &s.lut,
+            s.seed,
+            band,
+            y..y + ch,
+            &mut |y0, rows| {
+                let n = rows.len() / (3 * w);
+                let first = y0.max(y);
+                let last = (y0 + n).min(y + ch);
+                for r in first..last {
+                    let src = &rows[((r - y0) * w + x) * 3..][..cw * 3];
+                    for (px, s) in out
+                        .row(r - y)
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<3>().0)
+                    {
+                        for c in 0..3 {
+                            px[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        }
+                        px[3] = 255;
+                    }
+                }
+            },
+        );
+        drop(out);
+        drop(small);
+        inspo_core::buf::trim();
         Ok(t.elapsed().as_micros() as i64)
     })
 }
