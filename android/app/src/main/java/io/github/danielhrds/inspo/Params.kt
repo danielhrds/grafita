@@ -48,6 +48,7 @@ val STAGES = listOf(
     "white_balance" to "Balanço de branco",
     "halation" to "Halation",
     "highlights" to "Realces",
+    "couplers" to "Bordas do filme",
     "lights" to "Cor das luzes",
     "finish" to "Acabamento",
     "grain" to "Grão",
@@ -57,7 +58,7 @@ val STAGES = listOf(
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
     "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
-    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "finish_soften", "grain_amount"),
+    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "couplers_amount", "finish_soften", "grain_amount"),
 )
 
 fun textOf(key: String): ParamText =
@@ -165,6 +166,14 @@ private val PARAM_TEXT = mapOf(
         "Um brilho avermelhado em volta das luzes fortes, como o halo do filme de cinema. Mais visível à noite, em postes, lanternas e neon.",
         "Halo mais forte em volta das luzes. Perto delas, a foto perde um pouco de contraste.",
         "Luzes com borda limpa, cara de digital. Em 0, sem halo."),
+    "couplers_amount" to ParamText("Bordas do filme",
+        "Na revelação, cada camada do filme freia a revelação em volta de si. Por isso, nas bordas entre claro e escuro, o lado claro fica um pouco mais claro e o escuro um pouco mais escuro, e cores vizinhas se separam mais. É o que dá ao filme textura e definição sem parecer nitidez digital. Áreas lisas, como céu e parede, não mudam. O efeito vem da simulação de cada filme; em 1, é o do próprio filme.",
+        "Texturas, folhas e contornos mais marcados. Muito alto, folhagem densa pode ficar áspera.",
+        "Bordas mais suaves. Em 0, desligado."),
+    "couplers_radius" to ParamText("Alcance das bordas do filme",
+        "Até onde o freio da revelação se espalha, em fração do lado maior da foto. O padrão corresponde a 20 micrômetros num negativo de 35 mm.",
+        "Realce mais largo em volta das bordas, menos no detalhe mais fino.",
+        "Realce só no detalhe mais fino."),
     "streak_amount" to ParamText("Riscos anamórficos",
         "Traços horizontais azulados saindo das luzes fortes, como os de uma lente anamórfica de cinema. É uma simulação feita a partir das luzes da própria foto: só as luzes dentro do quadro riscam. Mais visível à noite, em lâmpadas e faróis.",
         "Riscos mais fortes e mais visíveis.",
@@ -340,6 +349,7 @@ private val PARAM_EXAMPLE = mapOf(
     "wb_fixed_kelvin" to "Uma série de fotos na mesma rua: com o branco fixo ligado, todas saem com a mesma cor, mesmo que a câmera tenha estimado brancos diferentes em cada uma.",
     "wb_fixed_duv" to "Só vale a pena quando a luz da sessão tem um desvio verde ou magenta, como certas lâmpadas fluorescentes.",
     "halation_amount" to "Num poste ou numa lanterna de carro, subir faz aparecer um halo avermelhado em volta da luz. Numa foto de dia, sem luzes fortes, quase não muda nada.",
+    "couplers_amount" to "Numa árvore vista de longe, subir separa as folhas umas das outras; numa toalha, os fios ganham relevo. Num céu limpo, nada muda.",
     "halation_radius" to "Com raio pequeno, o halo parece um contorno vermelho na lâmpada. Com raio grande, vira um brilho que lava a área em volta.",
     "halation_tint" to "Em postes de luz branca, subir deixa o halo alaranjado; descer deixa vermelho.",
     "highlight_compress" to "Janela clara vista de dentro de um quarto: subir segura o branco e mostra a cortina e o que há lá fora, em vez de uma mancha chapada.",
