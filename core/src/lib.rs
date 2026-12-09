@@ -4,6 +4,7 @@
 pub mod bayer;
 pub mod buf;
 pub mod color;
+pub mod couplers;
 pub mod dng;
 pub mod finish;
 pub mod grain;

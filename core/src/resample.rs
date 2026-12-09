@@ -175,7 +175,23 @@ fn gaussian_weights(sigma: f64) -> Vec<f32> {
 
 /// Gaussian blur of `sigma` pixels (any size, not rounded to box passes), edges extended.
 pub fn gaussian_blur_exact(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
-    let k = gaussian_weights(sigma);
+    blur_with(src, w, ch, &gaussian_weights(sigma))
+}
+
+/// The Gaussian of `sigma` pixels sampled out to 3 sigma (at least one tap each side),
+/// normalised. Unlike [`gaussian_weights`] it has no three-tap stand-in below a pixel, whose
+/// response turns negative at the pixel frequency.
+pub fn sampled_gaussian_weights(sigma: f64) -> Vec<f32> {
+    let r = ((3.0 * sigma).ceil() as isize).max(1);
+    let w: Vec<f64> = (-r..=r)
+        .map(|k| (-(k * k) as f64 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let sum: f64 = w.iter().sum();
+    w.iter().map(|v| (v / sum) as f32).collect()
+}
+
+/// Separable blur with the symmetric kernel `k` along y, then x, edges extended.
+pub fn blur_with(src: &[f32], w: usize, ch: usize, k: &[f32]) -> Vec<f32> {
     let r = k.len() / 2;
     let row = w * ch;
     let h = src.len() / row;

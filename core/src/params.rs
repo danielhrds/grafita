@@ -10,6 +10,7 @@ pub enum Stage {
     WhiteBalance,
     Halation,
     Highlights,
+    Couplers,
     Lights,
     Finish,
     Grain,
@@ -22,6 +23,7 @@ impl Stage {
             Stage::WhiteBalance => "white_balance",
             Stage::Halation => "halation",
             Stage::Highlights => "highlights",
+            Stage::Couplers => "couplers",
             Stage::Lights => "lights",
             Stage::Finish => "finish",
             Stage::Grain => "grain",
@@ -118,6 +120,8 @@ params! {
     light_floor: 0.0, 0.0, 1.0, "", Lights;
     chroma_vibrance: 0.0, 0.0, 2.0, "", Lights;
     chroma_vibrance_cast: 1.0, 0.0, 1.0, "", Lights;
+    couplers_amount: 0.0, 0.0, 2.0, "", Couplers;
+    couplers_radius: 0.00057, 0.0002, 0.002, "side", Couplers;
     finish_mid_darken: 0.0, 0.0, 0.5, "", Finish;
     finish_contrast: 0.0, -2.0, 2.0, "", Finish;
     finish_pivot: 0.35, 0.1, 0.7, "", Finish;

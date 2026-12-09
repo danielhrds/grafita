@@ -6,11 +6,14 @@
 //! neutral input stays on the neutral diagonal of the table.
 //!
 //! File format (`.ilut`, little endian): magic `ILUT`, version u32 (1), size u32, ev_min f32,
-//! ev_max f32, grey f32, then size^3 * 3 f32 indexed [r][g][b][channel].
+//! ev_max f32, grey f32, then size^3 * 3 f32 indexed [r][g][b][channel]. A film's DIR couplers
+//! may follow as a `DIRC` block (see `couplers`).
 
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
+use crate::couplers::Couplers;
 use crate::image::Image;
 use crate::parallel::for_chunks;
 
@@ -21,6 +24,8 @@ pub struct Lut3D {
     pub ev_max: f32,
     pub grey: f32,
     pub table: Vec<f32>,
+    /// the film's DIR couplers, when the file describes them
+    pub couplers: Option<Arc<Couplers>>,
 }
 
 impl Lut3D {
@@ -34,6 +39,7 @@ impl Lut3D {
             ev_max,
             grey,
             table,
+            couplers: None,
         }
     }
 
@@ -55,15 +61,23 @@ impl Lut3D {
         }
         let size = u(8) as usize;
         let count = size * size * size * 3;
-        if size < 2 || b.len() != 24 + 4 * count {
+        let end = 24 + 4 * count;
+        if size < 2
+            || b.len() < end
+            || (b.len() > end && &b[end..(end + 4).min(b.len())] != b"DIRC")
+        {
             return Err(bad("ILUT size does not match its data"));
         }
-        let table = b[24..]
+        let table = b[24..end]
             .as_chunks::<4>()
             .0
             .iter()
             .map(|c| f32::from_le_bytes(*c));
-        Ok(Self::new(size, f(12), f(16), f(20), table.collect()))
+        let mut lut = Self::new(size, f(12), f(16), f(20), table.collect());
+        if b.len() > end {
+            lut.couplers = Some(Arc::new(Couplers::from_bytes(&b[end..])?));
+        }
+        Ok(lut)
     }
 
     #[inline(always)]

@@ -23,13 +23,14 @@ from dataclasses import dataclass
 from functools import cache
 
 import numpy as np
+from PIL import Image
 
 from .glow import gaussian_blur
 
 # 2D exponential exp(-r/l) as two Gaussians: (weight, sigma / l)
 _EXP_AS_GAUSSIANS = ((0.6235, 0.9401), (0.3765, 2.5177))
-_FIR_MAX_SIGMA = 3.0  # below this the box-pass blur is too coarse
-_NEWTON_STEPS = 2
+_MIN_SIGMA = 2.0  # the tail is blurred on a copy reduced so its narrowest Gaussian is this wide
+_NEWTON_STEPS = 1  # a second step changes the effect by under 0.0002 (Oklab p99)
 
 
 @dataclass(frozen=True)
@@ -63,37 +64,62 @@ def load_couplers(path: str) -> Couplers:
     )
 
 
-def _fir_blur(img: np.ndarray, sigma: float) -> np.ndarray:
+def gaussian_weights(sigma: float) -> np.ndarray:
+    """The Gaussian sampled out to 3 sigma (at least one tap each side), normalised. Not a
+    three-tap kernel of the same variance below a pixel: that one has a negative response at
+    the pixel frequency, and here, subtracted from the frame, it would sharpen single pixels."""
     r = max(1, int(np.ceil(3.0 * sigma)))
-    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
-    k /= k.sum()
+    k = np.exp(-(np.arange(-r, r + 1) ** 2) / (2.0 * sigma * sigma))
+    return k / k.sum()
+
+
+def gaussian_blur_exact(img: np.ndarray, sigma: float) -> np.ndarray:
+    """Separable Gaussian of any width, edges extended; rows first, then columns."""
+    k = gaussian_weights(sigma)
+    r = len(k) // 2
     out = img
     for axis in (0, 1):
         pad = [(0, 0)] * img.ndim
         pad[axis] = (r, r)
-        p = np.pad(out, pad, mode="reflect")
+        p = np.pad(out, pad, mode="edge")
         n = out.shape[axis]
-        out = sum(
-            w * np.take(p, np.arange(i, i + n), axis=axis) for i, w in enumerate(k)
-        )
+        out = sum(w * np.take(p, np.arange(i, i + n), axis=axis) for i, w in enumerate(k))
     return out
 
 
-def _blur(img: np.ndarray, sigma: float) -> np.ndarray:
-    if sigma <= 0.0:
-        return img
-    if sigma < _FIR_MAX_SIGMA:
-        return _fir_blur(img, sigma)
-    return gaussian_blur(img, sigma)
+def tail_reduction(long_side: int, sigma: float, tail_ratio: float) -> int:
+    return max(1, int(_EXP_AS_GAUSSIANS[0][1] * tail_ratio * sigma // _MIN_SIGMA))
+
+
+def tail(c: np.ndarray, sigma: float, tail_ratio: float, tail_w: float) -> np.ndarray:
+    """w times the exponential tail of the diffusion, blurred on a reduced copy (as halation)."""
+    h, w = c.shape[:2]
+    lam = tail_ratio * sigma
+    f = tail_reduction(max(h, w), sigma, tail_ratio)
+    planes = [Image.fromarray(np.ascontiguousarray(c[..., k], np.float32), "F") for k in range(3)]
+    src = np.stack([np.asarray(p.reduce(f)) if f > 1 else np.asarray(p) for p in planes], -1)
+    field = sum(a * gaussian_blur(src, s * lam / f) for a, s in _EXP_AS_GAUSSIANS)
+    if f > 1:
+        box = (0.0, 0.0, w / f, h / f)
+        field = np.stack(
+            [
+                np.asarray(
+                    Image.fromarray(np.ascontiguousarray(field[..., k]), "F").resize(
+                        (w, h), Image.BILINEAR, box=box
+                    )
+                )
+                for k in range(3)
+            ],
+            -1,
+        )
+    return tail_w * field
 
 
 def spread(c: np.ndarray, sigma: float, tail_ratio: float, tail_w: float) -> np.ndarray:
     """The inhibitor diffusion: (1 - w) Gaussian(sigma) + w exponential(tail_ratio * sigma)."""
-    out = (1.0 - tail_w) * _blur(c, sigma)
+    out = (1.0 - tail_w) * gaussian_blur_exact(c, sigma)
     if tail_w > 0.0:
-        lam = tail_ratio * sigma
-        for a, s in _EXP_AS_GAUSSIANS:
-            out += tail_w * a * _blur(c, s * lam)
+        out = out + tail(c, sigma, tail_ratio, tail_w)
     return out
 
 

@@ -1,5 +1,6 @@
 //! Exposed scene-linear ACEScg to display-encoded sRGB through a film table, in the reference
-//! engine's order: halation, highlight compression, table, light colour, finish, grain.
+//! engine's order: halation, highlight compression, vibrance, DIR couplers, table, light colour,
+//! finish, grain.
 
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
 use crate::resample::{Filter, Resizer, gaussian_blur};
-use crate::{finish, grain, halation, highlights, lights, streaks, vibrance};
+use crate::{couplers, finish, grain, halation, highlights, lights, streaks, vibrance};
 
 fn clip(img: &mut Image) {
     clip_px(&mut img.data);
@@ -50,6 +51,10 @@ pub fn render_timed(
         ws = out;
     }
     lap("vibrance", timings);
+    if let Some(cp) = couplers::active(p, lut.couplers.as_deref()) {
+        ws = couplers::apply(&ws, p, cp);
+    }
+    lap("couplers", timings);
     let mut out = lut.apply(&ws);
     clip(&mut out);
     lap("table", timings);
@@ -91,11 +96,11 @@ pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
 /// for the bands that reach into `want` (rows of the frame).
 ///
 /// What reaches across the frame is gathered first, at the reduced size it is computed at:
-/// the halation field, the highlight base and maxima, the scene's colour for vibrance, the
-/// area hue of the lights and the grain noise. Then each band is rendered with enough rows
-/// around it for the blurs that read past it (the smoothed scene of the light colour pass and
-/// the soften blur). Rows come from `source` several times; earlier stages are recomputed for
-/// each pass rather than kept.
+/// the halation field, the highlight base and maxima, the scene's colour for vibrance, the tail
+/// of the DIR coupler spread, the area hue of the lights and the grain noise. Then each band is
+/// rendered with enough rows around it for the blurs that read past it (the coupler spread, the
+/// smoothed scene of the light colour pass and the soften blur). Rows come from `source` several
+/// times; earlier stages are recomputed for each pass rather than kept.
 #[allow(clippy::too_many_arguments)]
 pub fn render_bands(
     w: usize,
@@ -172,13 +177,39 @@ pub fn render_bands(
         }
         rows
     };
+    let film = couplers::active(p, lut.couplers.as_deref());
+    let cm = film.map_or(0, |_| couplers::margin(p, long));
+    let tail = film.map(|cp| {
+        let f = couplers::tail_reduction(cp, p, long);
+        let mut reduced = Vec::with_capacity(w.div_ceil(f) * h.div_ceil(f) * 3);
+        for (y0, y1) in bands(band.div_ceil(f) * f) {
+            let rows = scene(y0, y1);
+            let r = couplers::reduce_inhibitor(cp, &rows, w, f);
+            reduced.extend_from_slice(&r);
+            crate::buf::give(r);
+            crate::buf::give(rows);
+        }
+        couplers::Tail::new(cp, reduced, w, h, p)
+    });
+    let developed = |y0: usize, y1: usize| match (film, &tail) {
+        (Some(cp), Some(t)) => {
+            let (lo, hi) = (y0.saturating_sub(cm), (y1 + cm).min(h));
+            let rows = scene(lo, hi);
+            let tr = t.rows(y0, y1);
+            let out = couplers::apply_rows(cp, &rows, w, long, y0 - lo..y1 - lo, &tr, p);
+            crate::buf::give(rows);
+            crate::buf::give(tr);
+            out
+        }
+        _ => scene(y0, y1),
+    };
     let lit = lights::active(p);
     let lm = if lit { lights::margin(long) } else { 0 };
     let area = (lit && p.light_hue_area > 0.0).then(|| {
         let mut g = lights::AreaGather::new(w, h);
         for (y0, y1) in bands(band) {
             let (lo, hi) = (y0.saturating_sub(lm), (y1 + lm).min(h));
-            let rows = scene(lo, hi);
+            let rows = developed(lo, hi);
             let (src, wt) = lights::analyse_rows(&rows, w, long, y0 - lo..y1 - lo);
             g.add(&src, &wt);
             for v in [rows, src, wt] {
@@ -199,7 +230,7 @@ pub fn render_bands(
         // rows the soften blur reads, then rows the light colour pass reads for those
         let (lo, hi) = (y0.saturating_sub(sm), (y1 + sm).min(h));
         let (elo, ehi) = (lo.saturating_sub(lm), (hi + lm).min(h));
-        let ws = scene(elo, ehi);
+        let ws = developed(elo, ehi);
         let mid = &ws[(lo - elo) * row..(hi - elo) * row];
         let mut out = lut.apply_rows(mid, w);
         clip_px(&mut out);
@@ -244,7 +275,13 @@ pub fn band_margin(w: usize, h: usize, p: &Params) -> usize {
     } else {
         0
     };
-    lights + soften
+    // counted whenever the amount is on: the film may not describe its couplers
+    let film = if p.couplers_amount > 0.0 {
+        couplers::margin(p, long)
+    } else {
+        0
+    };
+    lights + soften + film
 }
 
 /// Peak memory of [`render_bands`] per pixel of a band and its margins (measured 81 to 110
@@ -346,7 +383,7 @@ pub const STEPS: [&str; 9] = [
     "halation field",
     "halation",
     "highlights",
-    "vibrance, table and scene analysis",
+    "vibrance, couplers, table and scene analysis",
     "lights",
     "soften blur",
     "finish",
@@ -386,6 +423,8 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             on(lights::active(p)),
             p.chroma_vibrance,
             p.chroma_vibrance_cast,
+            p.couplers_amount,
+            p.couplers_radius,
         ],
         4 => vec![
             p.light_hue_keep,
@@ -444,7 +483,7 @@ pub struct Preview {
     streak_field: Option<Vec<f32>>,
     halation: Option<Image>,
     highlights: Option<Image>,
-    /// the highlights result with vibrance, when vibrance is on
+    /// the highlights result with vibrance and the DIR couplers, when either is on
     vibrant: Option<Image>,
     table: Option<(Image, Option<lights::Analysis>)>,
     lights: Option<Image>,
@@ -615,8 +654,13 @@ impl Preview {
                     self.highlights = Some(highlights::compress_with(input, p, kept));
                 }
                 3 => {
-                    self.vibrant = vibrance::active(p)
+                    let vib = vibrance::active(p)
                         .then(|| vibrance::apply(self.highlights.as_ref().unwrap(), p));
+                    let dev = couplers::active(p, self.lut.couplers.as_deref()).map(|cp| {
+                        let input = vib.as_ref().or(self.highlights.as_ref()).unwrap();
+                        couplers::apply(input, p, cp)
+                    });
+                    self.vibrant = dev.or(vib);
                     let input = self.vibrant.as_ref().or(self.highlights.as_ref()).unwrap();
                     let mut out = self.lut.apply(input);
                     clip(&mut out);
@@ -694,7 +738,10 @@ mod tests {
         let table: Vec<f32> = (0..27)
             .flat_map(|i| [i as f32 / 26.0, 0.5, 1.0 - i as f32 / 26.0])
             .collect();
-        let lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        let mut lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        lut.couplers = Some(std::sync::Arc::new(
+            couplers::Couplers::from_bytes(&couplers::tests::film_bytes()).unwrap(),
+        ));
         let seed = 12345;
         let mut p = Params {
             halation_amount: 0.15,
@@ -734,6 +781,8 @@ mod tests {
             (9, 1.1),
             (10, 1.1),
             (11, 1.5),
+            (12, 1.5),
+            (13, 0.8),
         ] {
             match step {
                 0 => {}
@@ -759,6 +808,11 @@ mod tests {
                     p.streak_amount = 1.0;
                     p.streak_threshold_ev = 1.0;
                 }
+                12 => {
+                    p.couplers_amount = 1.0;
+                    p.couplers_radius = 0.002;
+                }
+                13 => p.couplers_amount = 0.6,
                 _ => {}
             }
             pv.set_exposure(gain);
@@ -817,10 +871,15 @@ mod tests {
         let table: Vec<f32> = (0..27)
             .flat_map(|i| [i as f32 / 26.0, 0.5, 1.0 - i as f32 / 26.0])
             .collect();
-        let lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        let mut lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        lut.couplers = Some(std::sync::Arc::new(
+            couplers::Couplers::from_bytes(&couplers::tests::film_bytes()).unwrap(),
+        ));
         let p = Params {
             halation_amount: 0.15,
             halation_radius: 0.02,
+            couplers_amount: 1.0,
+            couplers_radius: 0.002,
             streak_amount: 0.3,
             highlight_compress: 1.0,
             highlight_headroom_ev: 0.5,
