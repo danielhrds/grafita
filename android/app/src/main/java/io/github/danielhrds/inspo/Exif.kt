@@ -107,6 +107,8 @@ class RenderSettings(
     val taken: String = "",
     /** the part of the frame kept */
     val crop: Crop = Crop.FULL,
+    /** the film table it was rendered with; "" for the default one */
+    val film: String = "",
 ) {
     /** `key=value` fields separated by `; `, ASCII only. */
     fun text(taken: String = this.taken): String = buildList {
@@ -117,6 +119,7 @@ class RenderSettings(
         sets.forEach { (id, amount, on) -> add("set=${enc(id)},$amount,${if (on) "on" else "off"}") }
         manual.forEach { (k, v) -> add("manual=$k,$v") }
         if (!crop.isFull) add("crop=${crop.text()}")
+        if (film.isNotEmpty()) add("film=${enc(film)}")
         Specs.all.forEach { s -> values[s.key]?.let { add("${s.key}=$it") } }
     }.joinToString("; ")
 
@@ -136,11 +139,13 @@ class RenderSettings(
             var source = ""
             var taken = ""
             var crop = Crop.FULL
+            var film = ""
             for ((k, v) in fields) when (k) {
                 "source" -> source = dec(v)
                 "preset" -> preset = dec(v)
                 "taken" -> taken = dec(v)
                 "crop" -> Crop.parse(v)?.let { crop = it }
+                "film" -> film = dec(v)
                 "set" -> v.split(',').takeIf { it.size == 3 }?.let { f ->
                     f[1].toFloatOrNull()?.let { sets += Triple(dec(f[0]), it, f[2] == "on") }
                 }
@@ -149,7 +154,7 @@ class RenderSettings(
                 }
                 else -> if (k in Specs.byKey) v.toFloatOrNull()?.let { values[k] = it }
             }
-            return RenderSettings(values, preset, sets, manual, source, taken, crop)
+            return RenderSettings(values, preset, sets, manual, source, taken, crop, film)
         }
     }
 }

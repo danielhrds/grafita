@@ -138,6 +138,9 @@ class EditState(preset: Preset) {
     var cropRatio by mutableStateOf(0)
     var cropFlipped by mutableStateOf(false)
 
+    /** Film table the edit renders with (null: the default one); kept from one photo to the next. */
+    var film by mutableStateOf<String?>(null)
+
     private fun setsFor(key: String) = active.filter { it.enabled && it.set.offsets.containsKey(key) }
 
     fun breakdown(key: String): Breakdown {
@@ -170,7 +173,7 @@ class EditState(preset: Preset) {
     fun settings(source: String) = RenderSettings(
         values(), preset.name,
         active.map { Triple(it.set.id, it.amount, it.enabled) },
-        manual.filterValues { abs(it) > 1e-6f }, source, crop = crop,
+        manual.filterValues { abs(it) > 1e-6f }, source, crop = crop, film = film.orEmpty(),
     )
 
     fun layersText(): String =

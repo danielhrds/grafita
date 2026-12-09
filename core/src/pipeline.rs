@@ -512,6 +512,13 @@ impl Preview {
         k
     }
 
+    /// Replaces the film table: the table step and every step after it run again on the next
+    /// render; the steps before it (halation, highlights) are kept.
+    pub fn set_lut(&mut self, lut: Lut3D) {
+        self.lut = lut;
+        self.keys[3] = None;
+    }
+
     /// Replaces the reduced frame (same size, new exposure or white balance): every step runs
     /// again on the next render, with the grain pattern kept.
     pub fn set_frame(&mut self, ws: Image) {
@@ -880,5 +887,36 @@ mod tests {
         let small = downscale(&Image::from_vec(40, 40, data), 10);
         let inner = small.data.chunks(30).flat_map(|row| &row[3..27]);
         assert!(inner.into_iter().all(|v| (v - 0.25).abs() < 1e-3));
+    }
+
+    #[test]
+    fn swapping_the_table_matches_a_fresh_preview() {
+        let (w, h) = (37, 23);
+        let data: Vec<f32> = (0..w * h * 3)
+            .map(|i| 0.02 + ((i * 7919) % 211) as f32 / 60.0)
+            .collect();
+        let ws = Image::from_vec(w, h, data);
+        let table = |k: f32| -> Lut3D {
+            let t = (0..27)
+                .flat_map(|i| [i as f32 / 26.0 * k, 0.5, 1.0 - i as f32 / 26.0])
+                .collect();
+            Lut3D::new(3, -8.0, 8.0, 0.18, t)
+        };
+        let p = Params {
+            halation_amount: 0.15,
+            light_chroma: 1.3,
+            finish_mid_darken: 0.16,
+            grain_amount: 0.015,
+            ..Params::default()
+        };
+        let mut pv = Preview::from_frame(ws.clone(), w.max(h), table(1.0)).with_seed(7);
+        pv.render(&p);
+        pv.set_lut(table(0.6));
+        let (got, first) = pv.render(&p);
+        assert_eq!(first, 3, "only the table and the steps after it run again");
+        let want = render_seeded(&ws, &p, &table(0.6), 7);
+        for (a, b) in got.data.iter().zip(&want.data) {
+            assert!((a - b).abs() <= 2e-4, "{a} {b}");
+        }
     }
 }

@@ -29,6 +29,20 @@ class Engine(private val context: Context) {
     val filesDir: File = context.getExternalFilesDir(null) ?: context.filesDir
     private val lutFile get() = File(filesDir, "film.ilut")
 
+    /** Other film tables (adb push target), one `<film>.ilut` each; see [films]. */
+    private val filmsDir get() = File(filesDir, "films")
+
+    /** The film tables available besides the default one, by name, sorted. */
+    fun films(): List<String> =
+        filmsDir.listFiles { f -> f.extension == "ilut" }?.map { it.nameWithoutExtension }?.sorted().orEmpty()
+
+    /** The table of `film`, or the default one when it is null or missing. */
+    private fun lutFor(film: String?): File =
+        film?.let { File(filmsDir, "$it.ilut") }?.takeIf { it.exists() } ?: lutFile
+
+    /** The film whose table the open photo renders with (null: the default table). */
+    private var loadedFilm: String? = null
+
     /** `cameraWhite`: the light the camera estimated, as correlated colour temperature (K) and Duv. */
     class Opened(val width: Int, val height: Int, val info: String, val cameraWhite: Pair<Float, Float>?)
 
@@ -59,12 +73,12 @@ class Engine(private val context: Context) {
     private fun error(): Exception = Exception(text(1))
 
     /** Opens a DNG with `look` (`key = value` lines) as the values renders start from. */
-    suspend fun open(uri: Uri, longSide: Int, dragSide: Int, look: String): Opened = withContext(thread) {
+    suspend fun open(uri: Uri, longSide: Int, dragSide: Int, look: String, film: String?): Opened = withContext(thread) {
         if (!lutFile.exists()) throw Exception("film table missing: ${lutFile.path}")
         val dng = context.contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
             FileInputStream(fd.fileDescriptor).channel.use { ch -> readAll(ch, ch.size()) }
         }
-        val lut = readFile(lutFile)
+        val lut = readFile(lutFor(film))
         val (lookBuf, lookLen) = utf8(look)
         val tags = runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")!!.use { Exif.read(it.fileDescriptor) }
@@ -79,6 +93,7 @@ class Engine(private val context: Context) {
         if (h == 0L) throw error()
         handle = h
         exif = tags
+        loadedFilm = film
         for (view in 0..1) {
             val w = Native.size(h, if (view == 0) 0 else 4)
             val ht = Native.size(h, if (view == 0) 1 else 5)
@@ -87,6 +102,14 @@ class Engine(private val context: Context) {
         }
         val white = text(4).split(' ').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 2 }?.let { it[0] to it[1] }
         Opened(Native.size(h, 0), Native.size(h, 1), text(0), white)
+    }
+
+    /** Renders the open photo with the table of `film` from now on (null: the default table). */
+    suspend fun setFilm(film: String?) = withContext(thread) {
+        if (handle == 0L || film == loadedFilm) return@withContext
+        val (buf, n) = readFile(lutFor(film))
+        if (Native.setLut(handle, buf, n) != 0) throw error()
+        loadedFilm = film
     }
 
     /** The look's value of each key (NaN when unknown). */

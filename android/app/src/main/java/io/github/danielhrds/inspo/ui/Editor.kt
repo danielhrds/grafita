@@ -148,7 +148,7 @@ fun Editor(
     fun atOpen(values: Map<String, Float>) = Specs.all.filter { it.atOpen }.associate { it.key to values.getValue(it.key) }
 
     suspend fun openWith(values: Map<String, Float>) {
-        CameraWhite.value = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values)).cameraWhite
+        CameraWhite.value = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values), edit.film).cameraWhite
         openedWith = atOpen(values)
         compare = emptyMap()
     }
@@ -188,7 +188,7 @@ fun Editor(
     // on a slider the smaller preview is used; on release, the full one.
     LaunchedEffect(opened) {
         if (opened == 0) return@LaunchedEffect
-        snapshotFlow { edit.values() to dragging }.conflate().collect { (p, drag) ->
+        snapshotFlow { Triple(edit.values(), dragging, edit.film) }.conflate().collect { (p, drag, film) ->
             try {
                 if (atOpen(p) != openedWith) {
                     if (drag) return@collect
@@ -196,6 +196,7 @@ fun Editor(
                     openWith(p)
                     busy = false
                 }
+                engine.setFilm(film)
                 val (bmp, _) = engine.render(p, drag)
                 frame = Frame(bmp, ++frames)
                 AutoExposure.value = engine.lastAuto
@@ -290,7 +291,7 @@ fun Editor(
                 val p = it.positionInRoot()
                 slot = IntRect(p.x.roundToInt(), p.y.roundToInt(), p.x.roundToInt() + it.size.width, p.y.roundToInt() + it.size.height)
             })
-            ControlPanel(ui, edit, onDrag = { dragging = it })
+            ControlPanel(ui, edit, remember { engine.films() }, onDrag = { dragging = it })
         }
 
         Box(
@@ -412,7 +413,7 @@ private suspend fun LazyListState.center(index: Int) {
  * with each control's name and value, and the picked control's slider.
  */
 @Composable
-private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Unit) {
+private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, onDrag: (Boolean) -> Unit) {
     val activeSets = edit.active.count { it.enabled }
     val groups = if (ui.advanced) STAGE_KEYS else SECTIONS
     val group = groups.indexOfFirst { ui.selected in it.second }.coerceAtLeast(0)
@@ -438,6 +439,7 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
         if (ui.advanced) StageChips(groups.map { it.first }, group) { ui.selected = groups[it].second.first() }
         else Segmented(groups.map { it.first }, group, { ui.selected = groups[it].second.first() },
             Modifier.fillMaxWidth().padding(horizontal = 18.dp), height = 40.dp)
+        if (!ui.advanced && groups[group].first == "Filme" && films.isNotEmpty()) FilmChips(films, edit)
         ControlStrip(
             if (ui.advanced) groups else listOf(groups[group]), selected, edit,
             onInfo = { ui.panelKey = it; ui.panel = Panel.Info },
@@ -448,6 +450,52 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, onDrag: (Boolean) -> Uni
             else SliderRow(selected, edit, ui, onDrag, reserveNote = ui.advanced)
         }
     }
+}
+
+/** The film the photo is rendered with: the default table first, then the ones in `films`. */
+@Composable
+private fun FilmChips(films: List<String>, edit: EditState) {
+    val options = listOf<String?>(null) + films.sortedBy { f -> FILM_ORDER.indexOf(f).let { if (it < 0) FILM_ORDER.size else it } }
+    val state = rememberLazyListState()
+    LaunchedEffect(Unit) { state.center(options.indexOf(edit.film).coerceAtLeast(0)) }
+    LazyRow(
+        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(options, key = { it ?: "" }) { film ->
+            val on = film == edit.film
+            // not Chip: its text takes a weight, which is zero width in a scrolling row
+            Box(
+                Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
+                    .background(if (on) Palette.accentSoft else Palette.canvas)
+                    .clickable(role = Role.RadioButton) { edit.film = film }.padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(filmLabel(film), Ty.labelStrong, color = if (on) Palette.accentDeep else Palette.ink, maxLines = 1) }
+        }
+    }
+}
+
+/** Cinema first (the default is one), then colour negative, then slide; others after them. */
+private val FILM_ORDER = listOf(
+    "kodak_vision3_50d", "kodak_vision3_200t", "kodak_vision3_500t",
+    "kodak_portra_160", "kodak_portra_400", "kodak_portra_800", "kodak_ektar_100", "kodak_gold_200",
+    "kodak_ultramax_400", "fujifilm_c200", "fujifilm_pro_400h", "fujifilm_xtra_400",
+    "fujifilm_velvia_100", "fujifilm_provia_100f", "kodak_ektachrome_100", "kodak_kodachrome_64",
+)
+
+/** "kodak_portra_400" → "Portra 400", "fujifilm_c200" → "Fuji C200"; null is the default table. */
+private fun filmLabel(film: String?): String {
+    if (film == null) return "Vision3 250D"
+    val words = film.split('_').drop(1).map { w ->
+        when {
+            w == "vision3" -> "Vision3"
+            w == "xtra" -> "X-Tra"
+            w == "pro" -> "Pro"
+            w.any { it.isDigit() } -> w.uppercase()
+            else -> w.replaceFirstChar { it.uppercase() }
+        }
+    }
+    return (if (film.startsWith("fujifilm_")) "Fuji " else "") + words.joinToString(" ")
 }
 
 @Composable

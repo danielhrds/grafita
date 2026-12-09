@@ -42,4 +42,7 @@ object Native {
     external fun text(handle: Long, what: Int, out: ByteBuffer): Int
 
     external fun get(handle: Long, key: ByteBuffer, keyLen: Int): Float
+
+    /** Replaces the film table of the open photo. Returns 0, or -1 on error (see [text] 1). */
+    external fun setLut(handle: Long, lut: ByteBuffer, lutLen: Int): Int
 }

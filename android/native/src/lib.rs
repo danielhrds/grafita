@@ -549,3 +549,25 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_get(
         Ok(session(h)?.look.get(text(kb, key_len)?).unwrap_or(f32::NAN))
     })
 }
+
+/// Replaces the film table of the open photo; the next renders use it. Returns 0, or -1 on error.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_setLut(
+    env: Env,
+    _: Obj,
+    h: i64,
+    lut_buf: Obj,
+    lut_len: i32,
+) -> i32 {
+    guard(-1, || {
+        let s = session(h)?;
+        let b = unsafe { direct(env, lut_buf)? };
+        let lut = Lut3D::from_bytes(&b[..(lut_len.max(0) as usize).min(b.len())])
+            .map_err(|e| e.to_string())?;
+        for v in &mut s.views {
+            v.preview.set_lut(lut.clone());
+        }
+        s.lut = lut;
+        Ok(0)
+    })
+}
