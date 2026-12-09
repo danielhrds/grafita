@@ -39,6 +39,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -74,6 +77,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
+import io.github.danielhrds.inspo.AutoExposure
 import io.github.danielhrds.inspo.CameraWhite
 import io.github.danielhrds.inspo.Crop
 import io.github.danielhrds.inspo.DRAG_LONG_SIDE
@@ -194,6 +198,7 @@ fun Editor(
                 }
                 val (bmp, _) = engine.render(p, drag)
                 frame = Frame(bmp, ++frames)
+                AutoExposure.value = engine.lastAuto
             } catch (e: Exception) {
                 busy = false
                 toast = "Erro: ${e.message}"
@@ -494,7 +499,15 @@ private fun ControlStrip(
                     .clickable(role = Role.Tab, onClickLabel = textOf(key).label) { onPick(key) }
                     .padding(start = 10.dp, top = 9.dp),
             ) {
-                BasicText(textOf(key).label, Modifier.padding(end = 10.dp), style = CardLabel, minLines = 2, maxLines = 2)
+                // the exposure card also tells what the automatic exposure did, on the name's second line
+                val auto = if (key == "exposure_ev") AutoExposure.value else null
+                val label = buildAnnotatedString {
+                    append(textOf(key).label)
+                    if (auto != null) withStyle(SpanStyle(fontSize = 12.sp, color = if (auto.second) Palette.danger else Palette.muted)) {
+                        append("\n" + AutoExposure.label() + if (auto.second) " · limite" else "")
+                    }
+                }
+                BasicText(label, Modifier.padding(end = 10.dp), style = CardLabel, minLines = 2, maxLines = 2)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt(
                         formatValue(Specs[key], b.value), Ty.value, Modifier.weight(1f), maxLines = 1,
@@ -607,7 +620,22 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
                 color = if (b.clipped) Palette.danger else if (changed) Palette.accent else Palette.muted, maxLines = 1,
             )
         }
-        ValueSlider(
+        val camera = CameraWhite.value
+        if (key == "wb_fixed_kelvin" && b.value <= 0f && camera != null) {
+            // switched on at the camera's own white, so the photo does not change at the tap
+            val kelvin = camera.first.roundToInt().toFloat()
+            // the slider's height, so the photo above does not move when it appears
+            Row(
+                Modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(Palette.canvas)
+                    .tap { edit.setValue("wb_fixed_kelvin", kelvin); edit.setValue("wb_fixed_duv", camera.second) }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.lock, Palette.ink, size = 14.dp)
+                Txt("Fixar no branco da câmera (%.0f K)".format(kelvin), Ty.label, maxLines = 1)
+            }
+        } else ValueSlider(
             b.value, spec.min, spec.max, { edit.setValue(key, it) },
             mark = b.base, onStart = { onDrag(true) }, onEnd = { onDrag(false) },
             description = text.label,

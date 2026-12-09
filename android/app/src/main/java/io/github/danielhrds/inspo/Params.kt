@@ -70,6 +70,16 @@ object CameraWhite {
     var value by mutableStateOf<Pair<Float, Float>?>(null)
 }
 
+/** The automatic exposure of the shown preview (EV) and whether `auto_max_*` held it back. */
+object AutoExposure {
+    var value by mutableStateOf<Pair<Float, Boolean>?>(null)
+
+    /** "auto +3,0 EV", for the exposure control; null when there is none to show. */
+    fun label(): String? = value?.let { (ev, _) ->
+        "auto " + (if (ev > 0f) "+" else "") + "%.1f".format(Locale.forLanguageTag("pt-BR"), ev) + " EV"
+    }
+}
+
 fun formatValue(spec: ParamSpec, v: Float): String {
     val pt = Locale.forLanguageTag("pt-BR")
     val sign = if (spec.bipolar && v > 0f) "+" else ""

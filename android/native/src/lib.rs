@@ -100,6 +100,8 @@ struct Session {
     info: String,
     /// time of each part of the last preview render
     timings: String,
+    /// automatic exposure of the last preview render: EV, and whether a limit held it back
+    auto: String,
 }
 
 fn params(s: &Session, overrides: &str) -> Result<Params, String> {
@@ -238,6 +240,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             seed,
             info,
             timings: String::new(),
+            auto: String::new(),
         };
         Ok(Box::into_raw(Box::new(s)) as i64)
     })
@@ -303,11 +306,13 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         }
         let t_frame = t.elapsed();
         v.preview.set_exposure(exposure_gain(&exposure, &p));
+        let auto = format!("{} {}", exposure.auto_ev(&p), exposure.auto_limited(&p) as u8);
         let (img, first) = v.preview.render(&p);
         let t_render = t.elapsed();
         to_rgba(img, out)?;
         let t_rgba = t.elapsed();
         let ms = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f64() * 1e3;
+        s.auto = auto;
         s.timings = format!(
             "view {view}  threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
             inspo_core::parallel::threads(),
@@ -395,6 +400,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
                 let c = scene::camera_to_xyz(&session(h)?.md);
                 format!("{} {}", c.cct, c.duv)
             }
+            5 => session(h)?.auto.clone(),
             _ => LAST_ERROR.lock().unwrap().clone(),
         };
         let n = t.len().min(out.len());

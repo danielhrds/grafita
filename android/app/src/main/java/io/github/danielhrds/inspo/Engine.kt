@@ -106,6 +106,7 @@ class Engine(private val context: Context) {
         val (pb, pn) = utf8(overrides(params))
         val us = Native.render(handle, pb, pn, out, view)
         if (us < 0) throw error()
+        lastAuto = text(5).split(' ').takeIf { it.size == 2 }?.let { (ev, held) -> ev.toFloatOrNull()?.let { it to (held == "1") } }
         val bmp = bitmaps[view][next[view]]!!
         next[view] = 1 - next[view]
         val t = System.nanoTime()
@@ -117,6 +118,10 @@ class Engine(private val context: Context) {
         )
         bmp to us / 1000.0
     }
+
+    /** Automatic exposure of the last preview render (EV) and whether a limit held it back. */
+    var lastAuto: Pair<Float, Boolean>? = null
+        private set
 
     class Exported(val file: String, val seconds: Double, val width: Int, val height: Int,
                    val reduced: Boolean)

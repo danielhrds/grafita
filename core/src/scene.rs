@@ -397,13 +397,24 @@ pub struct ExposureStats {
 
 impl ExposureStats {
     /// Exposure correction in EV on top of BaselineExposure.
+    /// The correction the scene asks for, before the `auto_max_*` limits and the strength.
+    pub fn auto_wanted(&self, p: &Params) -> f64 {
+        let hw = p.auto_highlight_weight as f64;
+        let anchor = 2f64.powf((1.0 - hw) * self.log_avg + hw * self.high);
+        (p.auto_key as f64 / anchor).log2()
+    }
+
+    /// Whether [`auto_ev`](Self::auto_ev) is held back by `auto_max_boost_ev` or `auto_max_cut_ev`.
+    pub fn auto_limited(&self, p: &Params) -> bool {
+        let raw = self.auto_wanted(p);
+        p.auto_exposure > 0.0 && (raw > p.auto_max_boost_ev as f64 || raw < -(p.auto_max_cut_ev as f64))
+    }
+
     pub fn auto_ev(&self, p: &Params) -> f64 {
         if p.auto_exposure == 0.0 {
             return 0.0;
         }
-        let hw = p.auto_highlight_weight as f64;
-        let anchor = 2f64.powf((1.0 - hw) * self.log_avg + hw * self.high);
-        let raw = (p.auto_key as f64 / anchor).log2();
+        let raw = self.auto_wanted(p);
         raw.clamp(-(p.auto_max_cut_ev as f64), p.auto_max_boost_ev as f64) * p.auto_exposure as f64
     }
 }
