@@ -503,7 +503,7 @@ private fun ControlStrip(
                 val auto = if (key == "exposure_ev") AutoExposure.value else null
                 val label = buildAnnotatedString {
                     append(textOf(key).label)
-                    if (auto != null) withStyle(SpanStyle(fontSize = 12.sp, color = if (auto.second) Palette.danger else Palette.muted)) {
+                    if (auto != null) withStyle(SpanStyle(fontSize = 12.sp, color = Palette.muted)) {
                         append("\n" + AutoExposure.label())
                     }
                 }
