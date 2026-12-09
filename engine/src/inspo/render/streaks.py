@@ -2,24 +2,32 @@
 
 The luminance above ``streak_threshold_ev`` (EV over mid grey) is spread along each row by a
 two-sided exponential a^|d| with unit sum, a = exp(-1 / L) and L = ``streak_length`` times the
-long side in pixels, then added back ``streak_amount`` times. ``streak_blue`` mixes the colour
-from white towards blue at the same luminance. A cylindrical lens element smears bright points
+long side in pixels, then added back ``streak_amount`` times. The colour has Oklab hue
+``streak_hue`` (degrees) and is mixed from white by ``streak_color``, at the same luminance. A cylindrical lens element smears bright points
 this way; here it is drawn from the image, so only lights inside the frame streak.
 """
 
 import numpy as np
 
+from ..color.spaces import OKLAB_M2, OUTPUT_SPACES, oklab_matrices
+
 SCENE_GREY = 0.18
-_BLUE = np.array([0.25, 0.45, 1.0], np.float32)
+CHROMA = 0.21
 
 
 def active(params) -> bool:
     return params.streak_amount > 0.0
 
 
-def tint(blue: float, y_row: np.ndarray) -> np.ndarray:
-    c = 1.0 + np.float32(blue) * (_BLUE - 1.0)
-    return (c / np.dot(c, y_row)).astype(np.float32)
+def tint(hue: float, strength: float, y_row: np.ndarray) -> np.ndarray:
+    """White mixed by `strength` towards Oklab hue `hue` at chroma CHROMA, luminance 1, ACEScg."""
+    to_lms, _ = oklab_matrices("srgb")
+    m = to_lms @ OUTPUT_SPACES["srgb"]
+    h = np.radians(hue)
+    q = np.linalg.inv(OKLAB_M2) @ np.array([1.0, CHROMA * np.cos(h), CHROMA * np.sin(h)])
+    ws = np.maximum(np.linalg.inv(m) @ q**3, 0.0)
+    ws = ws / (ws @ y_row)
+    return (1.0 + strength * (ws - 1.0)).astype(np.float32)
 
 
 def spread_rows(src: np.ndarray, a: float) -> np.ndarray:
@@ -51,5 +59,5 @@ def apply_streaks(ws: np.ndarray, y_row: np.ndarray, params, field=None) -> np.n
     if not active(params):
         return ws
     f = streak_field(ws, y_row, params) if field is None else field
-    t = tint(params.streak_blue, y_row) * np.float32(params.streak_amount)
+    t = tint(params.streak_hue, params.streak_color, y_row) * np.float32(params.streak_amount)
     return (ws + f[..., None] * t).astype(np.float32)

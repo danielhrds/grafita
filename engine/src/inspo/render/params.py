@@ -209,8 +209,9 @@ SPECS: dict[str, Spec] = {
     "streak_threshold_ev": Spec(
         4.0, 1.0, 8.0, "streaks: luminance that starts to streak, in EV over mid grey"
     ),
-    "streak_blue": Spec(
-        0.8, 0.0, 1.0, "streaks: colour from white (0) to blue (1), at the same luminance"
+    "streak_hue": Spec(245.0, 0.0, 360.0, "streaks: Oklab hue of the colour, in degrees"),
+    "streak_color": Spec(
+        0.8, 0.0, 1.0, "streaks: colour strength from white (0) to full (1), same luminance"
     ),
     "grain_amount": Spec(
         0.0, 0.0, 0.1, "grain strength: standard deviation in display-encoded units at mid tone"
@@ -390,7 +391,8 @@ class RenderParams:
     streak_amount: float = SPECS["streak_amount"].default
     streak_length: float = SPECS["streak_length"].default
     streak_threshold_ev: float = SPECS["streak_threshold_ev"].default
-    streak_blue: float = SPECS["streak_blue"].default
+    streak_hue: float = SPECS["streak_hue"].default
+    streak_color: float = SPECS["streak_color"].default
     grain_amount: float = SPECS["grain_amount"].default
     grain_size: float = SPECS["grain_size"].default
     grain_shadows: float = SPECS["grain_shadows"].default

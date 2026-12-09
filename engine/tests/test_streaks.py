@@ -9,10 +9,10 @@ Y = np.array([0.2722287, 0.6740818, 0.0536895], np.float32)
 
 
 def test_tint_keeps_luminance_and_turns_blue():
-    for b in (0.0, 0.5, 1.0):
-        assert abs(float(tint(b, Y) @ Y) - 1.0) < 1e-5
-    t = tint(1.0, Y)
-    assert t[2] > t[0]
+    for h, s in ((245.0, 0.0), (245.0, 0.8), (70.0, 1.0), (300.0, 1.0)):
+        assert abs(float(tint(h, s, Y) @ Y) - 1.0) < 1e-5
+    assert tint(245.0, 1.0, Y)[2] > tint(245.0, 1.0, Y)[0]
+    assert tint(70.0, 1.0, Y)[0] > tint(70.0, 1.0, Y)[2]
 
 
 def test_a_point_streaks_along_its_row_only():

@@ -1,27 +1,40 @@
 //! Anamorphic streaks on exposed scene-linear light (see the reference engine's
 //! `render/streaks.py`): the luminance above `streak_threshold_ev` (EV over mid grey) is
 //! spread along each row by a two-sided exponential of length `streak_length` (a fraction of
-//! the long side) with unit sum, and added back `streak_amount` times, tinted towards blue by
-//! `streak_blue` at the same luminance. A cylindrical lens element smears bright points this
+//! the long side) with unit sum, and added back `streak_amount` times in a colour of Oklab hue
+//! `streak_hue`, mixed from white by `streak_color`, at the same luminance. A cylindrical lens element smears bright points this
 //! way; here it is drawn from the image, so only lights inside the frame streak.
 
-use crate::color::{ACESCG_Y, SCENE_GREY};
+use crate::color::{ACESCG_TO_LMS_SRGB, ACESCG_Y, M3, OKLAB_M2_INV, SCENE_GREY, mul};
 use crate::image::Image;
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
 
-/// The streak colour at full `streak_blue`, in ACEScg, before its luminance is set to 1.
-const BLUE: [f32; 3] = [0.25, 0.45, 1.0];
+/// Oklab chroma of the streak colour at full `streak_color`.
+const CHROMA: f32 = 0.21;
 
 pub fn active(p: &Params) -> bool {
     p.streak_amount > 0.0
 }
 
-/// The colour added per unit of field: white mixed towards [`BLUE`], luminance 1.
-pub fn tint(blue: f32) -> [f32; 3] {
-    let c = [0, 1, 2].map(|i| 1.0 + blue * (BLUE[i] - 1.0));
-    let y: f32 = (0..3).map(|i| c[i] * ACESCG_Y[i]).sum();
-    c.map(|v| v / y)
+fn inverse(m: &M3) -> M3 {
+    let c = |r: usize, k: usize| {
+        let (r1, r2, k1, k2) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[r1][k1] * m[r2][k2] - m[r1][k2] * m[r2][k1]
+    };
+    let det: f32 = (0..3).map(|k| m[0][k] * c(0, k)).sum();
+    // the inverse is the transposed cofactor matrix over the determinant
+    [0, 1, 2].map(|r| [0, 1, 2].map(|k| c(k, r) / det))
+}
+
+/// The colour added per unit of field, luminance 1: white mixed by `strength` towards the
+/// colour of Oklab hue `hue` (degrees) and chroma [`CHROMA`], in ACEScg.
+pub fn tint(hue: f32, strength: f32) -> [f32; 3] {
+    let (s, c) = hue.to_radians().sin_cos();
+    let q = mul(&OKLAB_M2_INV, [1.0, CHROMA * c, CHROMA * s]);
+    let ws = mul(&inverse(&ACESCG_TO_LMS_SRGB), q.map(|v| v * v * v)).map(|v| v.max(0.0));
+    let y: f32 = (0..3).map(|i| ws[i] * ACESCG_Y[i]).sum();
+    [0, 1, 2].map(|i| 1.0 + strength * (ws[i] / y - 1.0))
 }
 
 /// Spreads each row of `src` (one channel) by a two-sided exponential a^|d| with unit sum.
@@ -57,7 +70,7 @@ pub fn field(ws: &Image, p: &Params, gain: f32) -> Vec<f32> {
 
 /// Adds a [`field`] to `img`.
 pub fn add(img: &mut Image, field: &[f32], p: &Params) {
-    let t = tint(p.streak_blue).map(|v| v * p.streak_amount);
+    let t = tint(p.streak_hue, p.streak_color).map(|v| v * p.streak_amount);
     update_px::<3, _>(&mut img.data, |i, px| {
         for c in 0..3 {
             px[c] += t[c] * field[i];
@@ -81,12 +94,14 @@ mod tests {
 
     #[test]
     fn tint_keeps_luminance() {
-        for b in [0.0, 0.5, 1.0] {
-            let t = tint(b);
+        for (h, s) in [(245.0, 0.0), (245.0, 0.8), (70.0, 1.0), (300.0, 1.0)] {
+            let t = tint(h, s);
             let y: f32 = (0..3).map(|i| t[i] * ACESCG_Y[i]).sum();
             assert!((y - 1.0).abs() < 1e-5);
         }
-        assert!(tint(1.0)[2] > tint(1.0)[0]);
+        assert!(tint(245.0, 1.0)[2] > tint(245.0, 1.0)[0], "blue");
+        assert!(tint(70.0, 1.0)[0] > tint(70.0, 1.0)[2], "amber");
+        assert_eq!(tint(70.0, 0.0), [1.0; 3]);
     }
 
     #[test]
@@ -100,7 +115,7 @@ mod tests {
             streak_amount: 1.0,
             streak_length: 0.025,
             streak_threshold_ev: 2.0,
-            streak_blue: 0.0,
+            streak_color: 0.0,
             ..Params::default()
         };
         let f = field(&img, &p, 1.0);

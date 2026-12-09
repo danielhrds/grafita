@@ -57,7 +57,7 @@ val STAGES = listOf(
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
     "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
-    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "finish_soften", "grain_amount"),
+    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "finish_soften", "grain_amount"),
 )
 
 fun textOf(key: String): ParamText =
@@ -85,7 +85,7 @@ fun formatValue(spec: ParamSpec, v: Float): String {
         "ev" -> sign + n(v, 2) + " EV"
         "s" -> n(v, 0) + " s"
         "k" -> if (v > 0f) n(v, 0) + " K" else CameraWhite.value?.let { "auto " + n(it.first, 0) + " K" } ?: "desligado"
-        "deg" -> sign + n(v, 0) + "°"
+        "deg" -> (if (spec.min < 0f) sign else "") + n(v, 0) + "°"
         "side" -> n(v * 100f, 2) + " %"
         "px4k" -> n(v, 1) + " px"
         "x" -> n(v, 2) + "×"
@@ -167,10 +167,14 @@ private val PARAM_TEXT = mapOf(
         "O quão forte uma luz precisa ser para riscar, em EV acima do cinza médio.",
         "Só as luzes mais fortes riscam.",
         "Luzes mais fracas também riscam; com pouco, a foto ganha uma névoa horizontal."),
-    "streak_blue" to ParamText("Azul dos riscos",
-        "A cor dos riscos, do branco (cor da própria luz) ao azul típico das lentes anamórficas. O brilho do risco não muda.",
-        "Riscos mais azuis.",
-        "Riscos mais brancos."),
+    "streak_hue" to ParamText("Cor dos riscos",
+        "A cor dos riscos no círculo das cores: perto de 245° é o azul clássico das lentes anamórficas, perto de 70° o âmbar, perto de 300° o roxo. O brilho do risco não muda.",
+        "Gira a cor no sentido azul → roxo → rosa.",
+        "Gira a cor no sentido azul → ciano → verde."),
+    "streak_color" to ParamText("Força da cor",
+        "O quanto o risco tem a cor escolhida em Cor dos riscos. Em 0, o risco é branco neutro; em 1, a cor cheia. O brilho do risco não muda.",
+        "Riscos com a cor mais forte.",
+        "Riscos mais brancos. Em 0, branco neutro."),
     "halation_radius" to ParamText("Raio do halo",
         "O tamanho do halo, em porcentagem do lado maior da foto.",
         "Halo mais largo e difuso.",

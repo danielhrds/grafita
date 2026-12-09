@@ -139,7 +139,7 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
     let on = |b: bool| if b { 1.0 } else { 0.0 };
     match step {
         0 => vec![on(p.halation_amount > 0.0), p.halation_radius, on(streaks::active(p)), p.streak_length, p.streak_threshold_ev],
-        1 => vec![p.halation_amount, p.halation_tint, p.streak_amount, p.streak_blue],
+        1 => vec![p.halation_amount, p.halation_tint, p.streak_amount, p.streak_hue, p.streak_color],
         2 => vec![
             p.highlight_compress,
             p.highlight_compress_ev,
