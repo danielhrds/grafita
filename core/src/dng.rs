@@ -537,6 +537,125 @@ fn decode_jxl(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
     Ok((w, h, out))
 }
 
+/// The 1:8 image of a lossy (VarDCT) JPEG XL codestream, from its LF coefficients alone: the
+/// mean of each 8 x 8 block, in the same samples [`decode_jxl`] gives, without decoding the
+/// rest. None for other codestreams. The adaptive smoothing of the LF image is left out; on a
+/// 200 MP photo the result is within 1.1 % (RMS) of 8 x 8 means of the full decode.
+fn decode_jxl_lf(data: &[u8]) -> io::Result<Option<(usize, usize, Vec<u16>)>> {
+    use jxl_color::{
+        ColorEncodingWithProfile, ColorTransform, EnumColourEncoding, RenderingIntent,
+    };
+    use jxl_image::color::ColourEncoding;
+    let err = |e: &dyn std::fmt::Display| bad(format!("JPEG XL: {e}"));
+    let image = jxl_oxide::JxlImage::builder()
+        .read(data)
+        .map_err(|e| err(&e))?;
+    let header = image.image_header();
+    let Some(frame) = image.frame(0) else {
+        return Ok(None);
+    };
+    let fh = frame.header();
+    let target = match &header.metadata.colour_encoding {
+        ColourEncoding::Enum(e) => e.clone(),
+        ColourEncoding::IccProfile(_) => return Ok(None),
+    };
+    if fh.encoding != jxl_oxide::frame::Encoding::VarDct
+        || !header.metadata.xyb_encoded
+        || fh.flags.use_lf_frame()
+        || fh.jpeg_upsampling.iter().any(|&u| u != 0)
+        || image.num_loaded_keyframes() != 1
+    {
+        return Ok(None);
+    }
+    let lf_global = frame
+        .try_parse_lf_global::<i32>()
+        .ok_or_else(|| bad("JPEG XL: LF global missing"))?
+        .map_err(|e| err(&e))?;
+    let Some(vardct) = lf_global.vardct.as_ref() else {
+        return Ok(None);
+    };
+    let w = (fh.color_sample_width() as usize).div_ceil(8);
+    let h = (fh.color_sample_height() as usize).div_ceil(8);
+    let n = fh.num_lf_groups() as usize;
+    let groups: Vec<std::sync::Mutex<Option<io::Result<_>>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    parallel::run(n, &|i| {
+        let g = frame
+            .try_parse_lf_group::<i32>(Some(vardct), lf_global.gmodular.ma_config(), None, i as u32)
+            .ok_or_else(|| bad("JPEG XL: LF group missing"))
+            .and_then(|r| r.map_err(|e| err(&e)));
+        *groups[i].lock().unwrap() = Some(g);
+    });
+    // dequantized X, Y, B planes; the codestream stores them in the order Y, X, B
+    let mut planes = [vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]];
+    let q = &vardct.quantizer;
+    let scale_inv = q.global_scale as f64 * q.quant_lf as f64;
+    let dq = &lf_global.lf_dequant;
+    let m = [dq.m_x_lf, dq.m_y_lf, dq.m_b_lf];
+    let (per_row, dim) = (fh.lf_groups_per_row() as usize, fh.group_dim() as usize);
+    for (i, g) in groups.into_iter().enumerate() {
+        let g = g.into_inner().unwrap().unwrap()?;
+        let coeff = g
+            .lf_coeff
+            .as_ref()
+            .ok_or_else(|| bad("JPEG XL: LF coefficients missing"))?;
+        let channels = coeff
+            .lf_quant
+            .image()
+            .ok_or_else(|| bad("JPEG XL: LF coefficients missing"))?
+            .image_channels();
+        let precision = (1u32 << (9 - coeff.extra_precision)) as f64;
+        let (x0, y0) = ((i % per_row) * dim, (i / per_row) * dim);
+        for (plane, src) in [(0, 1), (1, 0), (2, 2)] {
+            let k = (m[plane] as f64 * precision / scale_inv) as f32;
+            let grid = &channels[src];
+            let gw = grid.width();
+            for y in 0..grid.height().min(h.saturating_sub(y0)) {
+                let row = &grid.buf()[y * gw..][..gw.min(w - x0)];
+                let out = &mut planes[plane][(y0 + y) * w + x0..][..row.len()];
+                for (o, &v) in out.iter_mut().zip(row) {
+                    *o = v as f32 * k;
+                }
+            }
+        }
+    }
+    let cc = &vardct.lf_chan_corr;
+    let kx = cc.base_correlation_x + (cc.x_factor_lf as i32 - 128) as f32 / cc.colour_factor as f32;
+    let kb = cc.base_correlation_b + (cc.b_factor_lf as i32 - 128) as f32 / cc.colour_factor as f32;
+    let [px, py, pb] = &mut planes;
+    for ((x, &y), b) in px.iter_mut().zip(py.iter()).zip(pb.iter_mut()) {
+        *x += kx * y;
+        *b += kb * y;
+    }
+    let transform = ColorTransform::builder()
+        .build(
+            &ColorEncodingWithProfile::new(EnumColourEncoding::xyb(RenderingIntent::Perceptual)),
+            &ColorEncodingWithProfile::new(target),
+            &header.metadata.opsin_inverse_matrix,
+            &header.metadata.tone_mapping,
+            &jxl_color::NullCms,
+        )
+        .map_err(|e| err(&e))?;
+    transform
+        .run(&mut [&mut px[..], &mut py[..], &mut pb[..]])
+        .map_err(|e| err(&e))?;
+    // the samples decode_jxl gives: 16 bits, then back to the codestream's own depth
+    let bits = header.metadata.bit_depth.bits_per_sample();
+    let max = ((1u32 << bits.min(16)) - 1) as f32;
+    let mut out = vec![0u16; w * h * 3];
+    for (i, o) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        for (c, p) in [&*px, &*py, &*pb].iter().enumerate() {
+            let v16 = (p[i].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+            o[c] = if bits < 16 {
+                (v16 as f32 * max / 65535.0).round() as u16
+            } else {
+                v16
+            };
+        }
+    }
+    Ok(Some((w, h, out)))
+}
+
 /// Decodes one lossless JPEG stream into samples, 3 per pixel. Encoders may split a line of
 /// RGB pixels into a different number of components per JPEG sample; only the order counts.
 fn decode_ljpeg(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
@@ -616,6 +735,45 @@ pub fn read(b: &[u8]) -> io::Result<Raw> {
         height: ch,
         data,
     })
+}
+
+/// A reduced image of a DNG held in memory, cheap to decode, for showing the photo before
+/// [`read`] has decoded all of it: the 1:8 LF image of a single lossy JPEG XL tile, cropped like
+/// [`read`]. The metadata is the file's, so `md.default_crop` still gives the full size. None
+/// where the file has no such image (other compressions, several tiles, lossless JPEG XL).
+pub fn read_reduced(b: &[u8]) -> io::Result<Option<Raw>> {
+    let (md, layout) = parse(b)?;
+    check_opcodes(&md)?;
+    if md.cfa.is_some() || md.compression != COMPRESSION_JPEG_XL || layout.segments.len() != 1 {
+        return Ok(None);
+    }
+    let (off, n, ..) = layout.segments[0];
+    let data = b
+        .get(off..off + n)
+        .ok_or_else(|| bad("image data outside the file"))?;
+    let Some((tw, th, px)) = decode_jxl_lf(data)? else {
+        return Ok(None);
+    };
+    let [top, left, ..] = md.active_area;
+    let [ox, oy, cw, ch] = md.default_crop;
+    let (x0, y0) = ((left + ox) / 8, (top + oy) / 8);
+    let (w, h) = (
+        cw.div_ceil(8).min(tw - x0.min(tw)),
+        ch.div_ceil(8).min(th - y0.min(th)),
+    );
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in y0..y0 + h {
+        data.extend_from_slice(&px[(y * tw + x0) * 3..(y * tw + x0 + w) * 3]);
+    }
+    Ok(Some(Raw {
+        md,
+        width: w,
+        height: h,
+        data,
+    }))
 }
 
 /// Black and white levels of a demosaiced mosaic as [`read_mosaic`] stores it: the offset keeps
