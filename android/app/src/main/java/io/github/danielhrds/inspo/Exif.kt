@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter
 /** Capture metadata carried from the DNG to an exported JPEG. */
 object Exif {
     // The exposure bias is left out: it describes the camera's metering, not this render.
+    // Location is left out too, so a shared export does not say where it was taken.
     private val COPIED = listOf(
         ExifInterface.TAG_MAKE,
         ExifInterface.TAG_MODEL,
@@ -35,17 +36,6 @@ object Exif {
         ExifInterface.TAG_WHITE_BALANCE,
         "LensMake",
         "LensModel",
-        ExifInterface.TAG_GPS_LATITUDE,
-        ExifInterface.TAG_GPS_LATITUDE_REF,
-        ExifInterface.TAG_GPS_LONGITUDE,
-        ExifInterface.TAG_GPS_LONGITUDE_REF,
-        ExifInterface.TAG_GPS_ALTITUDE,
-        ExifInterface.TAG_GPS_ALTITUDE_REF,
-        ExifInterface.TAG_GPS_TIMESTAMP,
-        ExifInterface.TAG_GPS_DATESTAMP,
-        ExifInterface.TAG_GPS_IMG_DIRECTION,
-        ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
-        ExifInterface.TAG_GPS_PROCESSING_METHOD,
     )
 
     /** The tags of [COPIED] the DNG has. */
