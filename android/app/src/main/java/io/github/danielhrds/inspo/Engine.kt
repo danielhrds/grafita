@@ -132,13 +132,15 @@ class Engine(private val context: Context) {
     }
 
     /**
-     * The long side to export at: 0 (full size) when the export fits in the memory free now,
-     * otherwise the largest that does. The render goes a band of rows at a time, so it needs
-     * [BAND_BUDGET] for the band, [FRAME_BYTES_PER_PIXEL] per pixel of the frame for what is
-     * kept for all of it, and 4 bytes per pixel of the crop for the bitmap; a reduced export
-     * also holds the reduced frame, [REDUCED_BYTES_PER_PIXEL] per pixel.
+     * The long side to export at, 0 for full size, and the memory for the band being rendered.
+     * Full size when the export fits in the memory free now, otherwise the largest that does.
+     * The render goes a band of rows at a time, so it needs at least [BAND_BUDGET] for the
+     * band, [FRAME_BYTES_PER_PIXEL] per pixel of the frame for what is kept for all of it, and
+     * 4 bytes per pixel of the crop for the bitmap; a reduced export also holds the reduced
+     * frame, [REDUCED_BYTES_PER_PIXEL] per pixel. What is left over goes to the band, up to
+     * [BAND_BUDGET_MAX]: taller bands recompute fewer margin rows.
      */
-    private fun exportLongSide(crop: Crop): Int {
+    private fun exportPlan(crop: Crop): Pair<Int, Long> {
         val (w, h) = exportSize(0)
         val px = w.toLong() * h
         val (_, _, cw, ch) = crop.pixels(w, h).toList()
@@ -146,10 +148,14 @@ class Engine(private val context: Context) {
         val mem = ActivityManager.MemoryInfo()
         (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mem)
         val free = MEMORY_SHARE * mem.availMem - BAND_BUDGET
-        if (px * (FRAME_BYTES_PER_PIXEL + 4 * share) <= free) return 0
+        val full = px * (FRAME_BYTES_PER_PIXEL + 4 * share)
+        if (full <= free) {
+            val band = BAND_BUDGET + (free - full).toLong().coerceIn(0, BAND_BUDGET_MAX - BAND_BUDGET)
+            return 0 to band
+        }
         val fit = free / (FRAME_BYTES_PER_PIXEL + REDUCED_BYTES_PER_PIXEL + 4 * share)
         if (fit <= 0) throw Exception("not enough memory to export")
-        return (maxOf(w, h) * sqrt(fit / px)).toInt()
+        return (maxOf(w, h) * sqrt(fit / px)).toInt() to BAND_BUDGET
     }
 
     /** Width and height of a full-size export. */
@@ -161,19 +167,18 @@ class Engine(private val context: Context) {
      */
     suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
         withContext(thread) {
-            val long = exportLongSide(settings.crop)
+            val (long, band) = exportPlan(settings.crop)
             val (w, h) = exportSize(long)
             val (pb, pn) = utf8(overrides(params))
             val t = System.nanoTime()
             // the whole frame is rendered, so effects that reach across it look as in the preview
             val (x, y, cw, ch) = settings.crop.pixels(w, h).toList()
             val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
-            val us = Native.export(handle, pb, pn, bmp, long, x, y, BAND_BUDGET)
+            val us = Native.export(handle, pb, pn, bmp, long, x, y, band)
             if (us < 0) {
                 bmp.recycle()
                 throw error()
             }
-            android.util.Log.i("inspo", "export %d x %d (long side %d): render %.2f s".format(cw, ch, long, us / 1e6))
             val now = java.time.ZonedDateTime.now()
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
@@ -186,13 +191,19 @@ class Engine(private val context: Context) {
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw Exception("could not create the output file")
+            val tj = System.nanoTime()
             resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            val jpeg = (System.nanoTime() - tj) / 1e9
             bmp.recycle()
             runCatching {
                 resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, cw, ch, settings, now) }
             }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
+            android.util.Log.i(
+                "inspo", "export %d x %d (long side %d, band budget %d MB): render %.2f s, JPEG %.2f s, total %.2f s"
+                    .format(cw, ch, long, band shr 20, us / 1e6, jpeg, (System.nanoTime() - t) / 1e9),
+            )
             Exported("$name.jpg", (System.nanoTime() - t) / 1e9, cw, ch, long > 0)
         }
 
@@ -224,8 +235,11 @@ class Engine(private val context: Context) {
     }
 
     companion object {
-        /** Memory for the band being rendered (see `pipeline::band_rows`). */
+        /** Least memory for the band being rendered (see `pipeline::band_rows`). */
         const val BAND_BUDGET = 1L shl 30
+        /** Most memory for the band: on the S25 a 200 MP render takes 20-22 s with 1 GB, 16-18 s
+         *  with 1.5 to 2.5 GB. */
+        const val BAND_BUDGET_MAX = 2L shl 30
         /** What an export keeps for the whole frame, per pixel: the reduced halation, highlight
          *  and grain fields come to about 1 byte. */
         const val FRAME_BYTES_PER_PIXEL = 2.0
