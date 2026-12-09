@@ -17,7 +17,7 @@ use inspo_core::{
     lut::Lut3D,
     params::Params,
     pipeline::{self, Preview},
-    scene,
+    scene::{self, Linear},
 };
 
 type Env = *mut *const *const c_void;
@@ -87,7 +87,7 @@ struct View {
 struct Session {
     md: Metadata,
     /// normalized camera RGB at full resolution
-    lin: Image,
+    lin: Linear,
     exposure: scene::ExposureStats,
     look: Params,
     lut: Lut3D,
@@ -194,18 +194,17 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             .map_err(|e| format!("DNG: {e}"))?;
         let t_decode = t.elapsed().as_secs_f64();
         let t = Instant::now();
-        let (lin, hot) = scene::camera_linear(&raw, &look);
-        let exposure = scene::measure_exposure(&lin, &raw.md);
-        let auto_ev = exposure.auto_ev(&look);
         let md = raw.md.clone();
-        drop(raw);
-        let views = [long_side, drag_side]
-            .iter()
-            .map(|&side| {
-                let small = pipeline::downscale(&lin, side.max(64) as usize);
+        let (lin, hot) = Linear::new(raw, &look);
+        let sides = [long_side, drag_side].map(|side| side.max(64) as usize);
+        let (exposure, smalls) = scene::measure_and_downscale(&lin, &md, &sides);
+        let auto_ev = exposure.auto_ev(&look);
+        let views = smalls
+            .into_iter()
+            .map(|small| {
                 let frame = scene_frame(&md, 0.0, &small, &without_exposure(&look));
                 let mut preview =
-                    Preview::from_frame(frame, lin.width.max(lin.height), lut.clone())
+                    Preview::from_frame(frame, lin.width().max(lin.height()), lut.clone())
                         .with_seed(seed);
                 preview.set_exposure(exposure_gain(&exposure, &look));
                 View {
@@ -216,9 +215,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             })
             .collect();
         let full = if (5..=8).contains(&md.orientation) {
-            (lin.height, lin.width)
+            (lin.height(), lin.width())
         } else {
-            (lin.width, lin.height)
+            (lin.width(), lin.height())
         };
         let info = format!(
             "{} x {}  {:.0} K  auto {:+.2} EV  hot pixels {hot}  decode {:.2} s  prepare {:.2} s",
@@ -341,7 +340,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_exportSize(
 ) -> i64 {
     guard(0, || {
         let s = session(h)?;
-        let (w, ht) = (s.lin.width, s.lin.height);
+        let (w, ht) = (s.lin.width(), s.lin.height());
         let (w, ht) = match long_side {
             n if n > 0 => pipeline::downscaled_size(w, ht, n as usize),
             _ => (w, ht),
@@ -449,12 +448,15 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
         let p = params(s, text(pb, params_len)?)?;
         let mut out = unsafe { Locked::new(env, bitmap)? };
         let long = long_side as usize;
-        let small = (long_side > 0 && long < s.lin.width.max(s.lin.height))
-            .then(|| pipeline::downscale(&s.lin, long));
+        let (fw, fh) = (s.lin.width(), s.lin.height());
+        let small = (long_side > 0 && long < fw.max(fh)).then(|| {
+            let rows = |y0: usize, y1: usize| s.lin.rows(y0, y1);
+            Linear::Image(pipeline::downscale_rows(fw, fh, &rows, long))
+        });
         let lin = small.as_ref().unwrap_or(&s.lin);
         let (m, _, _) = scene::scene_matrix(&s.md, &p, s.exposure.auto_ev(&p));
         let orientation = s.md.orientation;
-        let (w, ht) = scene::oriented_size(lin, orientation);
+        let (w, ht) = lin.oriented_size(orientation);
         let (x, y) = (x.max(0) as usize, y.max(0) as usize);
         if x + out.width > w || y + out.height > ht {
             return Err(format!(
@@ -462,8 +464,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
                 out.width, out.height
             ));
         }
-        let source =
-            |y0: usize, y1: usize| scene::apply_matrix_oriented_rows(lin, &m, orientation, y0, y1);
+        let source = |y0: usize, y1: usize| lin.oriented_rows(&m, orientation, y0, y1);
         let band = pipeline::band_rows(w, ht, &p, budget.max(0) as usize);
         let (cw, ch) = (out.width, out.height);
         pipeline::render_bands(
