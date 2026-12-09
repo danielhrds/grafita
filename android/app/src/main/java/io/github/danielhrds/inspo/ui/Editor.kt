@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
 import io.github.danielhrds.inspo.AutoExposure
+import io.github.danielhrds.inspo.CHOICES
 import io.github.danielhrds.inspo.CameraWhite
 import io.github.danielhrds.inspo.Crop
 import io.github.danielhrds.inspo.DRAG_LONG_SIDE
@@ -696,13 +697,31 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
                 Icon(Icons.lock, Palette.ink, size = 14.dp)
                 Txt("Fixar no branco da câmera (%.0f K)".format(kelvin), Ty.label, maxLines = 1)
             }
-        } else ValueSlider(
+        } else if (key in CHOICES) ChoiceChips(CHOICES.getValue(key), b.value) { edit.setValue(key, it) }
+        else ValueSlider(
             b.value, spec.min, spec.max, { edit.setValue(key, it) },
             mark = b.base, onStart = { onDrag(true) }, onEnd = { onDrag(false) },
             description = text.label,
         )
         // the advanced panel keeps this line for every control, so its height stays put
         if (spec.atOpen || reserveNote) Txt(if (spec.atOpen) "Usado ao abrir a foto: ao soltar, ela é reaberta." else "", Ty.helper, maxLines = 1)
+    }
+}
+
+/** The named values of a [CHOICES] parameter, the one at `value` marked. */
+@Composable
+private fun ChoiceChips(options: List<Pair<Float, String>>, value: Float, onPick: (Float) -> Unit) {
+    // the slider's height, so the photo above does not move
+    LazyRow(Modifier.height(30.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(options, key = { it.first }) { (v, label) ->
+            val on = kotlin.math.abs(v - value) < 0.01f
+            Box(
+                Modifier.height(30.dp).clip(RoundedCornerShape(15.dp))
+                    .background(if (on) Palette.accentSoft else Palette.canvas)
+                    .clickable(role = Role.RadioButton) { onPick(v) }.padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(label, Ty.label, color = if (on) Palette.accentDeep else Palette.ink, maxLines = 1) }
+        }
     }
 }
 

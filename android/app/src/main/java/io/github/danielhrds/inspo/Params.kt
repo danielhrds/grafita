@@ -46,6 +46,7 @@ class ParamText(val label: String, val about: String, val up: String, val down: 
 val STAGES = listOf(
     "light" to "Luz e exposição",
     "white_balance" to "Balanço de branco",
+    "format" to "Formato do negativo",
     "halation" to "Halation",
     "highlights" to "Realces",
     "couplers" to "Bordas do filme",
@@ -58,7 +59,7 @@ val STAGES = listOf(
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
     "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
-    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "couplers_amount", "finish_soften", "grain_amount"),
+    "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "couplers_amount", "finish_soften", "grain_amount", "film_format"),
 )
 
 fun textOf(key: String): ParamText =
@@ -81,7 +82,13 @@ object AutoExposure {
     }
 }
 
+/** Parameters picked from a few named values instead of a slider. */
+val CHOICES = mapOf(
+    "film_format" to listOf(24f to "Meio quadro", 36f to "35 mm", 56f to "645", 70f to "6×7", 84f to "6×9"),
+)
+
 fun formatValue(spec: ParamSpec, v: Float): String {
+    CHOICES[spec.key]?.firstOrNull { kotlin.math.abs(it.first - v) < 0.01f }?.let { return it.second }
     val pt = Locale.forLanguageTag("pt-BR")
     val sign = if (spec.bipolar && v > 0f) "+" else ""
     fun n(x: Float, d: Int) = "%.${d}f".format(pt, x)
@@ -99,6 +106,7 @@ fun formatValue(spec: ParamSpec, v: Float): String {
         "deg" -> (if (spec.min < 0f) sign else "") + n(v, 0) + "°"
         "side" -> n(v * 100f, 2) + " %"
         "px4k" -> n(v, 1) + " px"
+        "mm" -> n(v, 0) + " mm"
         "x" -> n(v, 2) + "×"
         else -> sign + n(v, d)
     }
@@ -174,6 +182,10 @@ private val PARAM_TEXT = mapOf(
         "Até onde o freio da revelação se espalha, em fração do lado maior da foto. O padrão corresponde a 20 micrômetros num negativo de 35 mm.",
         "Realce mais largo em volta das bordas, menos no detalhe mais fino.",
         "Realce só no detalhe mais fino."),
+    "film_format" to ParamText("Formato",
+        "O tamanho do negativo em que a foto teria sido feita. O grão, o halo da halation e as bordas do filme têm tamanho fixo na emulsão; num negativo maior, eles ficam menores em relação à foto inteira, e o grão também mais fraco, porque cada ponto da foto reúne mais grãos. 35 mm é o padrão; 645, 6×7 e 6×9 são formatos de filme médio (120); meio quadro é metade de um 35 mm.",
+        "Negativo maior: grão mais fino e discreto, halo mais justo nas luzes, bordas do filme mais finas.",
+        "Negativo menor: grão mais grosso e visível, halo mais largo."),
     "streak_amount" to ParamText("Riscos anamórficos",
         "Traços horizontais azulados saindo das luzes fortes, como os de uma lente anamórfica de cinema. É uma simulação feita a partir das luzes da própria foto: só as luzes dentro do quadro riscam. Mais visível à noite, em lâmpadas e faróis.",
         "Riscos mais fortes e mais visíveis.",
@@ -350,6 +362,7 @@ private val PARAM_EXAMPLE = mapOf(
     "wb_fixed_duv" to "Só vale a pena quando a luz da sessão tem um desvio verde ou magenta, como certas lâmpadas fluorescentes.",
     "halation_amount" to "Num poste ou numa lanterna de carro, subir faz aparecer um halo avermelhado em volta da luz. Numa foto de dia, sem luzes fortes, quase não muda nada.",
     "couplers_amount" to "Numa árvore vista de longe, subir separa as folhas umas das outras; numa toalha, os fios ganham relevo. Num céu limpo, nada muda.",
+    "film_format" to "Com o grão ligado, 6×7 deixa o céu quase liso, e meio quadro deixa o grão bem visível mesmo de longe. Sem grão, halation nem bordas do filme, não muda nada.",
     "halation_radius" to "Com raio pequeno, o halo parece um contorno vermelho na lâmpada. Com raio grande, vira um brilho que lava a área em volta.",
     "halation_tint" to "Em postes de luz branca, subir deixa o halo alaranjado; descer deixa vermelho.",
     "highlight_compress" to "Janela clara vista de dentro de um quarto: subir segura o branco e mostra a cortina e o que há lá fora, em vez de uma mancha chapada.",
