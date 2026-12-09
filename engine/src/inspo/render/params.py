@@ -285,16 +285,31 @@ SPECS: dict[str, Spec] = {
         0.0, -0.06, 0.06, "finish: Oklab b added to highlights (L 0.55 to 0.85 and above)"
     ),
     "finish_shadow_warmth": Spec(
-        0.0, -0.06, 0.06, "finish: Oklab b added to shadows (full below L 0.1, none from L 0.5)"
+        0.0,
+        -0.06,
+        0.06,
+        "finish: Oklab b added to shadows (full until 0.4 under finish_shadow_reach, none from it)",
     ),
     "finish_shadow_tint": Spec(
-        0.0, -0.06, 0.06, "finish: Oklab a added to shadows (full below L 0.1, none from L 0.5)"
+        0.0,
+        -0.06,
+        0.06,
+        "finish: Oklab a added to shadows (full until 0.4 under finish_shadow_reach, none from it)",
+    ),
+    "finish_shadow_reach": Spec(
+        0.5, 0.4, 0.9, "finish: Oklab L where the shadow colour ends (full until 0.4 below it)"
+    ),
+    "finish_shadow_protect": Spec(
+        0.0, 0.0, 1.0, "finish: how much strong colours (Oklab chroma 0.06 to 0.14) are spared"
     ),
     "finish_shadows": Spec(
         0.0, -0.2, 0.2, "finish: Oklab L added at the shadow peak (L 0.22); black and white stay"
     ),
     "finish_blacks": Spec(
-        0.0, -0.4, 0.4, "finish: Oklab L added as b (1 - L)^3; negative crushes the darkest to black"
+        0.0,
+        -0.4,
+        0.4,
+        "finish: Oklab L added as b (1 - L)^3; negative crushes the darkest to black",
     ),
     "finish_whites": Spec(
         0.0, -0.3, 0.3, "finish: Oklab L added as w L^2, clipped at 1; positive clips the brightest"
@@ -332,6 +347,7 @@ SPECS: dict[str, Spec] = {
     "agx_toe_power": Spec(1.5, 0.5, 4.0, "agx: toe sharpness"),
     "agx_shoulder_power": Spec(1.5, 0.5, 4.0, "agx: shoulder sharpness"),
 }
+
 
 def format_scale(params) -> float:
     """How much the film's own sizes (grain, halation, coupler diffusion, fixed in micrometres on
@@ -442,6 +458,8 @@ class RenderParams:
     finish_highlight_warmth: float = SPECS["finish_highlight_warmth"].default
     finish_shadow_warmth: float = SPECS["finish_shadow_warmth"].default
     finish_shadow_tint: float = SPECS["finish_shadow_tint"].default
+    finish_shadow_reach: float = SPECS["finish_shadow_reach"].default
+    finish_shadow_protect: float = SPECS["finish_shadow_protect"].default
     finish_shadows: float = SPECS["finish_shadows"].default
     finish_hue: float = SPECS["finish_hue"].default
     finish_blacks: float = SPECS["finish_blacks"].default

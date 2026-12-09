@@ -14,8 +14,10 @@ grain. All work in Oklab of the output space and are off at their defaults.
   level the curve turns around: a high pivot darkens more of the frame as contrast rises.
   Applied after ``finish_mid_darken``; chroma is kept.
 - ``finish_highlight_warmth``: adds this much Oklab b above L 0.55, fully from L 0.85.
-- ``finish_shadow_warmth`` and ``finish_shadow_tint``: add this much Oklab b and a below L 0.5,
-  fully below L 0.1 (a colour balance of the blacks).
+- ``finish_shadow_warmth`` and ``finish_shadow_tint``: add this much Oklab b and a below L
+  ``finish_shadow_reach``, fully below 0.4 under it (a colour balance of the blacks; a reach of
+  0.8 takes it into the midtones). ``finish_shadow_protect`` spares strong colours (Oklab chroma
+  0.06 to 0.14) from it, so a tail light keeps its hue under a green or blue cast.
 - ``finish_shadows``: adds s * S(L) to lightness, S(L) = L (1 - L)^3.5 scaled to peak at 1
   (L 0.22): shadows open (s > 0) or close (s < 0) while black and white stay. Applied after
   ``finish_mid_darken`` and before the contrast curve.
@@ -34,6 +36,9 @@ from ..color.spaces import linear_to_oklab, oklab_to_linear, srgb_eotf, srgb_oet
 from .glow import gaussian_blur
 
 REFERENCE_SIDE = 4000.0
+# Oklab chroma from which finish_shadow_protect starts sparing a colour, and where it spares it
+# fully: a grey with a tint stays under the first, a tail light or a sign is past the second
+_PROTECT = (0.06, 0.14)
 _MID_C, _MID_B = 2.6, 1.8
 _MID_PEAK = _MID_C / (_MID_C + _MID_B)
 _MID_NORM = 1.0 / (_MID_PEAK**_MID_C * (1.0 - _MID_PEAK) ** _MID_B)
@@ -85,9 +90,7 @@ def s_curve(lum: np.ndarray, contrast: float, pivot: float) -> np.ndarray:
 
 
 def finish_active(params) -> bool:
-    return (
-        _tone_active(params) or params.finish_soften > 0.0
-    )
+    return _tone_active(params) or params.finish_soften > 0.0
 
 
 def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
@@ -121,7 +124,11 @@ def finish(img: np.ndarray, params) -> np.ndarray:
         if params.finish_highlight_warmth != 0.0:
             lab[..., 2] += np.float32(params.finish_highlight_warmth) * _smoothstep(0.55, 0.85, lum)
         if params.finish_shadow_warmth != 0.0 or params.finish_shadow_tint != 0.0:
-            w = 1.0 - _smoothstep(0.1, 0.5, lum)
+            reach = params.finish_shadow_reach
+            w = 1.0 - _smoothstep(0.1 + (reach - 0.5), reach, lum)
+            if params.finish_shadow_protect > 0.0:
+                c = np.hypot(lab[..., 1], lab[..., 2])
+                w = w * (1.0 - np.float32(params.finish_shadow_protect) * _smoothstep(*_PROTECT, c))
             lab[..., 1] += np.float32(params.finish_shadow_tint) * w
             lab[..., 2] += np.float32(params.finish_shadow_warmth) * w
         if params.finish_mid_darken > 0.0:

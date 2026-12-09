@@ -453,6 +453,8 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             p.finish_highlight_warmth,
             p.finish_shadow_warmth,
             p.finish_shadow_tint,
+            p.finish_shadow_reach,
+            p.finish_shadow_protect,
             p.finish_shadows,
             p.finish_blacks,
             p.finish_whites,
@@ -856,6 +858,8 @@ mod tests {
                 9 => {
                     p.finish_shadow_warmth = 0.03;
                     p.finish_shadow_tint = -0.02;
+                    p.finish_shadow_reach = 0.8;
+                    p.finish_shadow_protect = 0.7;
                 }
                 10 => {
                     p.streak_amount = 1.0;

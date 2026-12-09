@@ -124,3 +124,33 @@ def test_crushed_blacks_lose_their_colour():
     img = np.full((4, 4, 3), [0.08, 0.03, 0.02], np.float32)
     out = finish(img, replace(RenderParams(), finish_blacks=-0.4))
     assert out.max() < 1e-3
+
+
+def _red(lum):
+    """Encoded sRGB of a saturated red (Oklab C about 0.15) at about the given L."""
+    lin = np.array([1.0, 0.06, 0.04], np.float32) * np.float32(lum) ** 3 / 0.29
+    return np.broadcast_to(srgb_oetf(np.clip(lin, 0, 1)), (8, 8, 3)).astype(np.float32)
+
+
+def test_shadow_reach_takes_the_colour_into_the_midtones():
+    p = RenderParams(finish_shadow_tint=-0.04, finish_shadow_warmth=0.03)
+    mid = _grey(0.45)
+    near = _lab(finish(mid, p))[0, 0]
+    far = _lab(finish(mid, replace(p, finish_shadow_reach=0.8)))[0, 0]
+    assert abs(near[1]) < 0.002
+    assert far[1] < -0.035 and far[2] > 0.025
+    white = _lab(finish(_grey(0.85), replace(p, finish_shadow_reach=0.8)))[0, 0]
+    assert np.hypot(white[1], white[2]) < 0.002
+
+
+def test_shadow_protect_keeps_a_red_light_red():
+    p = RenderParams(finish_shadow_tint=-0.05, finish_shadow_warmth=0.04, finish_shadow_reach=0.8)
+    red = _red(0.45)
+    before = _lab(red)[0, 0]
+    hue = lambda lab: np.degrees(np.arctan2(lab[2], lab[1]))  # noqa: E731
+    tinted = _lab(finish(red, p))[0, 0]
+    kept = _lab(finish(red, replace(p, finish_shadow_protect=1.0)))[0, 0]
+    assert hue(tinted) - hue(before) > 8
+    assert abs(hue(kept) - hue(before)) < 0.5
+    grey = _lab(finish(_grey(0.45), replace(p, finish_shadow_protect=1.0)))[0, 0]
+    assert grey[1] < -0.04

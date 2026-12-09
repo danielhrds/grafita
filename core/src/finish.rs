@@ -10,6 +10,11 @@ use crate::parallel::update_px;
 use crate::params::Params;
 use crate::resample::{box_radius, gaussian_blur, gaussian_blur_exact};
 
+/// Oklab chroma from which `finish_shadow_protect` starts sparing a colour, and where it spares
+/// it fully: a grey with a tint stays under the first, a tail light or a sign is past the second.
+const PROTECT_FROM: f32 = 0.06;
+const PROTECT_TO: f32 = 0.14;
+
 const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
 const MID_B: f32 = 1.8;
@@ -159,7 +164,12 @@ pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
                 lab[2] += p.finish_highlight_warmth * smoothstep(0.55, 0.85, l);
             }
             if p.finish_shadow_warmth != 0.0 || p.finish_shadow_tint != 0.0 {
-                let w = 1.0 - smoothstep(0.1, 0.5, l);
+                let reach = p.finish_shadow_reach;
+                let mut w = 1.0 - smoothstep(0.1 + (reach - 0.5), reach, l);
+                if p.finish_shadow_protect > 0.0 {
+                    let c = lab[1].hypot(lab[2]);
+                    w *= 1.0 - p.finish_shadow_protect * smoothstep(PROTECT_FROM, PROTECT_TO, c);
+                }
                 lab[1] += p.finish_shadow_tint * w;
                 lab[2] += p.finish_shadow_warmth * w;
             }
@@ -191,6 +201,42 @@ pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reach takes the shadow colour into the midtones, white stays; protection keeps a red
+    /// light's hue while a grey still takes the colour.
+    #[test]
+    fn shadow_reach_and_protection() {
+        let lab = |px: &[f32]| linear_to_oklab([px[0], px[1], px[2]].map(eotf));
+        let hue = |l: [f32; 3]| l[2].atan2(l[1]).to_degrees();
+        // a mid grey (L about 0.45), a white (L about 0.86), a red light (C about 0.2)
+        let img = Image::from_vec(3, 1, vec![0.38, 0.38, 0.38, 0.85, 0.85, 0.85, 0.75, 0.2, 0.15]);
+        let p = Params {
+            finish_shadow_tint: -0.05,
+            finish_shadow_warmth: 0.04,
+            ..Params::default()
+        };
+        let near = apply(&img, &p);
+        assert!(lab(&near.data[0..3])[1].abs() < 0.002);
+        let reach = Params {
+            finish_shadow_reach: 0.8,
+            ..p.clone()
+        };
+        let far = apply(&img, &reach);
+        assert!(lab(&far.data[0..3])[1] < -0.04);
+        let w = lab(&far.data[3..6]);
+        assert!(w[1].hypot(w[2]) < 0.002);
+        let red = hue(lab(&img.data[6..9]));
+        assert!(hue(lab(&far.data[6..9])) - red > 8.0);
+        let kept = apply(
+            &img,
+            &Params {
+                finish_shadow_protect: 1.0,
+                ..reach
+            },
+        );
+        assert!((hue(lab(&kept.data[6..9])) - red).abs() < 0.5);
+        assert!(lab(&kept.data[0..3])[1] < -0.04);
+    }
 
     #[test]
     fn s_curve_holds_ends_and_pivot() {

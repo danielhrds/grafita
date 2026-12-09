@@ -132,6 +132,8 @@ params! {
     finish_highlight_warmth: 0.0, -0.05, 0.05, "", Finish;
     finish_shadow_warmth: 0.0, -0.05, 0.05, "", Finish;
     finish_shadow_tint: 0.0, -0.05, 0.05, "", Finish;
+    finish_shadow_reach: 0.5, 0.4, 0.9, "", Finish;
+    finish_shadow_protect: 0.0, 0.0, 1.0, "", Finish;
     finish_shadows: 0.0, -0.2, 0.2, "", Finish;
     finish_blacks: 0.0, -0.4, 0.4, "", Finish;
     finish_whites: 0.0, -0.3, 0.3, "", Finish;
