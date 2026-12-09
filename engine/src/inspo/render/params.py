@@ -191,6 +191,16 @@ SPECS: dict[str, Spec] = {
         "chroma: how much saturated colours are spared the shadow/highlight tints "
         "(1 = a fully saturated light gets none)",
     ),
+    "couplers_amount": Spec(
+        0.0,
+        0.0,
+        2.0,
+        "DIR couplers: development inhibition spread to the neighbourhood (1 = the film's own; "
+        "raises fine contrast and separates neighbouring colours, flat areas unchanged)",
+    ),
+    "couplers_radius": Spec(
+        0.00057, 0.0002, 0.002, "DIR couplers: inhibitor diffusion sigma, fraction of the long side"
+    ),
     "halation_amount": Spec(
         0.0, 0.0, 0.5, "halation: share of red light spread back around bright points"
     ),
@@ -385,6 +395,8 @@ class RenderParams:
     highlight_tint_a: float = SPECS["highlight_tint_a"].default
     highlight_tint_b: float = SPECS["highlight_tint_b"].default
     split_tone_protect: float = SPECS["split_tone_protect"].default
+    couplers_amount: float = SPECS["couplers_amount"].default
+    couplers_radius: float = SPECS["couplers_radius"].default
     halation_amount: float = SPECS["halation_amount"].default
     halation_radius: float = SPECS["halation_radius"].default
     halation_tint: float = SPECS["halation_tint"].default
@@ -433,6 +445,7 @@ class RenderParams:
     display_transform: str = "reference"
     output_space: str = "srgb"
     lut_file: str = ""  # 3D table for display_transform "lut" (see lut.py)
+    couplers_file: str = ""  # film description for the DIR couplers step (see couplers.py)
 
     def __post_init__(self):
         for f in fields(self):

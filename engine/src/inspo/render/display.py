@@ -37,6 +37,7 @@ from ..color.spaces import (
     oklab_to_linear,
     srgb_oetf,
 )
+from .couplers import apply_couplers
 from .finish import finish
 from .glow import light_spill
 from .grain import add_grain
@@ -419,6 +420,7 @@ def _lut(ws, params):
         rgb = light_spill(rgb, _ACESCG_Y, params)
     if params.chroma_vibrance > 0.0:
         rgb = film_vibrance(rgb, params.chroma_vibrance, params.chroma_vibrance_cast)
+    rgb = apply_couplers(rgb, params)
     lut = load_lut(params.lut_file)
     out = apply_lut(rgb, lut)
     out = restore_light_colour(np.clip(out, 0.0, 1.0), rgb, params, lut, _ACESCG_Y)
