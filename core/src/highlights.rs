@@ -59,7 +59,9 @@ pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> 
 pub fn compression_ev(base: f32, p: &Params) -> f32 {
     let hr = p.highlight_headroom_ev;
     let e = (base - p.highlight_compress_ev).max(0.0);
-    p.highlight_compress * (hr * (e / hr).tanh() - e)
+    // tanh(±0) is ±0: most of a frame sits below the knee
+    let t = if e == 0.0 { e / hr } else { (e / hr).tanh() };
+    p.highlight_compress * (hr * t - e)
 }
 
 /// Largest value of each channel over the frame.
@@ -173,7 +175,8 @@ fn squeeze(
         if p.highlight_detail > 0.0 {
             delta += p.highlight_detail * squeezed * (log_y[i] - base_i);
         }
-        let gain = delta.exp2();
+        // exp2(±0) is exactly 1
+        let gain = if delta == 0.0 { 1.0 } else { delta.exp2() };
         *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
     });
 }
