@@ -476,25 +476,53 @@ fn check_opcodes(md: &Metadata) -> io::Result<()> {
 }
 
 /// Decodes one JPEG XL codestream into integer samples (3 per pixel, row-major).
+/// Rows of a lossy (VarDCT) JPEG XL image rendered at a time: the decoder's buffers then cover
+/// one strip instead of the whole frame (about 4.8 GB of them for a 200 MP photo). A multiple
+/// of the 256-pixel group size. Lossless (Modular) images are rendered whole, which is faster
+/// and lighter for them.
+const JXL_STRIP_ROWS: usize = 2048;
+
 fn decode_jxl(data: &[u8]) -> io::Result<(usize, usize, Vec<u16>)> {
-    let image = jxl_oxide::JxlImage::builder()
+    let mut image = jxl_oxide::JxlImage::builder()
         .read(data)
         .map_err(|e| bad(format!("JPEG XL: {e}")))?;
     let (w, h) = (image.width() as usize, image.height() as usize);
     // The codestream's own depth, which can differ from the TIFF BitsPerSample.
     let bits = image.image_header().metadata.bit_depth.bits_per_sample();
-    let render = image
-        .render_frame(0)
-        .map_err(|e| bad(format!("JPEG XL: {e}")))?;
-    let mut stream = render.stream_no_alpha();
-    if stream.channels() != 3 {
-        return Err(bad(format!(
-            "JPEG XL tile has {} channels",
-            stream.channels()
-        )));
+    let vardct = image
+        .frame_header(0)
+        .is_some_and(|f| f.encoding == jxl_oxide::frame::Encoding::VarDct);
+    let strip = if vardct { JXL_STRIP_ROWS } else { h };
+    let mut out = Vec::new();
+    for y0 in (0..h).step_by(strip) {
+        let rows = strip.min(h - y0);
+        if rows < h {
+            image.set_image_region(jxl_oxide::CropInfo {
+                width: w as u32,
+                height: rows as u32,
+                left: 0,
+                top: y0 as u32,
+            });
+        }
+        let render = image
+            .render_frame_cropped(0)
+            .map_err(|e| bad(format!("JPEG XL: {e}")))?;
+        let mut stream = render.stream_no_alpha();
+        if stream.channels() != 3 {
+            return Err(bad(format!(
+                "JPEG XL tile has {} channels",
+                stream.channels()
+            )));
+        }
+        if (stream.width() as usize, stream.height() as usize) != (w, rows) {
+            return Err(bad("JPEG XL region of an unexpected size"));
+        }
+        // allocated once the decoder has let go of its working buffers
+        if out.is_empty() {
+            out = vec![0u16; w * h * 3];
+        }
+        stream.write_to_buffer(&mut out[y0 * w * 3..(y0 + rows) * w * 3]);
     }
-    let mut out = vec![0u16; w * h * 3];
-    stream.write_to_buffer(&mut out);
     // Samples come back rescaled from the codestream's bit depth to 16 bits. Rounding the
     // inverse scaling recovers them exactly: the 16-bit rounding error is at most half a step
     // there, which shrinks below a quarter of a step at the lower depth.
