@@ -85,6 +85,60 @@ pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
     render_timed(ws, p, lut, Some(seed), &mut Vec::new())
 }
 
+/// Rows of the scene frame kept from one band for the next, whose margins read them again.
+/// Every row of the scene depends on that row alone, so a kept row is the row computed anew.
+struct Kept {
+    start: usize,
+    rows: Vec<f32>,
+    row: usize,
+}
+
+impl Kept {
+    fn new(row: usize) -> Self {
+        Self {
+            start: 0,
+            rows: Vec::new(),
+            row,
+        }
+    }
+
+    /// Rows `lo..hi` of `scene`, from the kept rows where they cover them.
+    fn get(&mut self, scene: &dyn Fn(usize, usize) -> Vec<f32>, lo: usize, hi: usize) -> Vec<f32> {
+        let row = self.row;
+        let end = self.start + self.rows.len() / row;
+        if self.rows.is_empty() || lo < self.start || lo >= end {
+            return scene(lo, hi);
+        }
+        let reuse = end.min(hi);
+        let mut out = crate::buf::take((hi - lo) * row);
+        let (kept, rest) = out.split_at_mut((reuse - lo) * row);
+        kept.copy_from_slice(&self.rows[(lo - self.start) * row..(reuse - self.start) * row]);
+        if hi > reuse {
+            let new = scene(reuse, hi);
+            rest.copy_from_slice(&new);
+            crate::buf::give(new);
+        }
+        out
+    }
+
+    /// Keeps rows `from..` of `rows`, which start at row `start`, and gives `rows` back.
+    fn keep(&mut self, rows: Vec<f32>, start: usize, from: usize) {
+        let row = self.row;
+        let from = from.max(start);
+        let old = std::mem::take(&mut self.rows);
+        crate::buf::give(old);
+        self.start = from;
+        self.rows = crate::buf::copy(&rows[((from - start) * row).min(rows.len())..]);
+        crate::buf::give(rows);
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        crate::buf::give(std::mem::take(&mut self.rows));
+    }
+}
+
 /// [`render_seeded`] of a `w` x `h` frame a band of `band` rows at a time, for frames whose
 /// full render does not fit in memory. `source(y0, y1)` gives scene-linear rows `y0..y1` of
 /// the frame, and `sink(y0, rows)` receives the rendered rows from `y0` on, top to bottom,
@@ -95,7 +149,8 @@ pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
 /// area hue of the lights and the grain noise. Then each band is rendered with enough rows
 /// around it for the blurs that read past it (the smoothed scene of the light colour pass and
 /// the soften blur). Rows come from `source` several times; earlier stages are recomputed for
-/// each pass rather than kept.
+/// each pass rather than kept, except the scene rows two neighbouring bands share, which the
+/// second takes from the first.
 #[allow(clippy::too_many_arguments)]
 pub fn render_bands(
     w: usize,
@@ -176,12 +231,14 @@ pub fn render_bands(
     let lm = if lit { lights::margin(long) } else { 0 };
     let area = (lit && p.light_hue_area > 0.0).then(|| {
         let mut g = lights::AreaGather::new(w, h);
+        let mut kept = Kept::new(w * 3);
         for (y0, y1) in bands(band) {
             let (lo, hi) = (y0.saturating_sub(lm), (y1 + lm).min(h));
-            let rows = scene(lo, hi);
+            let rows = kept.get(&scene, lo, hi);
             let (src, wt) = lights::analyse_rows(&rows, w, long, y0 - lo..y1 - lo);
             g.add(&src, &wt);
-            for v in [rows, src, wt] {
+            kept.keep(rows, lo, y1.saturating_sub(lm));
+            for v in [src, wt] {
                 crate::buf::give(v);
             }
         }
@@ -195,11 +252,12 @@ pub fn render_bands(
         0
     };
     let row = w * 3;
+    let mut kept = Kept::new(row);
     for (y0, y1) in bands(band).filter(|&(y0, y1)| y1 > want.start && y0 < want.end) {
         // rows the soften blur reads, then rows the light colour pass reads for those
         let (lo, hi) = (y0.saturating_sub(sm), (y1 + sm).min(h));
         let (elo, ehi) = (lo.saturating_sub(lm), (hi + lm).min(h));
-        let ws = scene(elo, ehi);
+        let ws = kept.get(&scene, elo, ehi);
         let mid = &ws[(lo - elo) * row..(hi - elo) * row];
         let mut out = lut.apply_rows(mid, w);
         clip_px(&mut out);
@@ -212,7 +270,7 @@ pub fn render_bands(
                 crate::buf::give(v);
             }
         }
-        crate::buf::give(ws);
+        kept.keep(ws, elo, y1.saturating_sub(sm + lm));
         let blur = soften.map(|s| gaussian_blur(&out, w, 3, s));
         let core = &mut out[(y0 - lo) * row..(y1 - lo) * row];
         let core_blur = blur
