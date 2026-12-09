@@ -504,7 +504,7 @@ private fun ControlStrip(
                 val label = buildAnnotatedString {
                     append(textOf(key).label)
                     if (auto != null) withStyle(SpanStyle(fontSize = 12.sp, color = if (auto.second) Palette.danger else Palette.muted)) {
-                        append("\n" + AutoExposure.label() + if (auto.second) " · limite" else "")
+                        append("\n" + AutoExposure.label())
                     }
                 }
                 BasicText(label, Modifier.padding(end = 10.dp), style = CardLabel, minLines = 2, maxLines = 2)
