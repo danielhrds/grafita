@@ -78,12 +78,17 @@ DNGS = sorted(DATASET.rglob("*.dng")) if DATASET.is_dir() else []
 def test_dataset_file(path):
     img = read_dng(path)
     md = img.metadata
-    assert img.raw.shape == (md.height, md.width, 3)
-    assert md.compression in (7, 52546)
-    # 14-bit Expert RAW files (50 and 200 MP) store a few values slightly above WhiteLevel
-    assert np.all(img.raw.max(axis=(0, 1)) <= md.white_level * 1.03)
-    preview = read_preview(path)
-    assert preview is not None and preview.shape[:2] == img.raw.shape[:2]
+    assert img.raw.shape == (md.default_crop[3], md.default_crop[2], 3)
+    if md.cfa is not None:
+        # Camera2 mosaics: uncompressed, lens shading lifts the corners above white
+        assert md.compression == 1
+        assert img.raw.max() < 65535
+    else:
+        assert md.compression in (7, 52546)
+        # 14-bit Expert RAW files (50 and 200 MP) store a few values slightly above WhiteLevel
+        assert np.all(img.raw.max(axis=(0, 1)) <= md.white_level * 1.03)
+        preview = read_preview(path)
+        assert preview is not None and preview.shape[:2] == img.raw.shape[:2]
     ref = render(img, RenderParams(auto_exposure=0.0), bin_factor=8)
     assert np.isfinite(ref.image).all()
     assert ref.image.min() >= 0.0 and ref.image.max() <= 1.0

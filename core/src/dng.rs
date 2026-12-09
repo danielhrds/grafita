@@ -1,6 +1,7 @@
-//! Reader for LinearRaw DNG files (demosaiced RGB, as written by Samsung Expert RAW): TIFF
-//! structure, the DNG colour and crop tags, and JPEG XL decoding of the image data. Produces
-//! camera RGB normalized so that black is 0 and WhiteLevel is 1, cropped to ActiveArea and then
+//! Reader for DNG files: LinearRaw (demosaiced RGB, as written by Samsung Expert RAW, in JPEG
+//! XL or lossless JPEG) and uncompressed 2 × 2 Bayer mosaics (as written by Camera2 apps). TIFF
+//! structure, the DNG colour and crop tags, and decoding of the image data. Produces camera RGB
+//! normalized so that black is 0 and WhiteLevel is 1, cropped to ActiveArea and then
 //! DefaultCrop, in sensor orientation.
 
 use std::io;
@@ -8,6 +9,8 @@ use std::io;
 use crate::{image::Image, parallel};
 
 pub const PHOTOMETRIC_LINEAR_RAW: u32 = 34892;
+pub const PHOTOMETRIC_CFA: u32 = 32803;
+pub const COMPRESSION_NONE: u32 = 1;
 pub const COMPRESSION_JPEG_XL: u32 = 52546;
 pub const COMPRESSION_LOSSLESS_JPEG: u32 = 7;
 
@@ -213,6 +216,9 @@ pub struct Metadata {
     pub iso: Option<u32>,
     pub exposure_time: Option<f64>,
     pub f_number: Option<f64>,
+    /// Colours of a 2 × 2 Bayer pattern (0 red, 1 green, 2 blue) from the top left of
+    /// ActiveArea, row by row; None for LinearRaw.
+    pub cfa: Option<[u8; 4]>,
 }
 
 fn matrix(ifd: &[Entry], tag: u16) -> io::Result<Option<M64>> {
@@ -285,11 +291,40 @@ fn parse(b: &[u8]) -> io::Result<(Metadata, Layout)> {
     let need = |tag: u16| num(tag)?.ok_or_else(|| bad(format!("missing tag {tag}")));
 
     let photometric = need(262)? as u32;
-    if photometric != PHOTOMETRIC_LINEAR_RAW {
-        return Err(bad(format!(
-            "photometric {photometric} not supported, only LinearRaw"
-        )));
-    }
+    let cfa = match photometric {
+        PHOTOMETRIC_LINEAR_RAW => None,
+        PHOTOMETRIC_CFA => {
+            let dim = find(&img, 33421)
+                .ok_or_else(|| bad("missing CFARepeatPatternDim"))?
+                .nums()?;
+            let pattern = find(&img, 33422)
+                .ok_or_else(|| bad("missing CFAPattern"))?
+                .nums()?;
+            if dim != [2.0, 2.0] || pattern.len() != 4 {
+                return Err(bad("only 2 x 2 CFA patterns are supported"));
+            }
+            if let Some(e) = find(&img, 50710) {
+                if e.nums()? != [0.0, 1.0, 2.0] {
+                    return Err(bad("CFAPlaneColor other than red, green, blue"));
+                }
+            }
+            if find(&img, 50711).map_or(Ok(1.0), |e| e.num())? != 1.0 {
+                return Err(bad("CFALayout other than rectangular"));
+            }
+            let p: Vec<u8> = pattern.iter().map(|&v| v as u8).collect();
+            let mut sites = p.clone();
+            sites.sort();
+            if sites != [0, 1, 1, 2] {
+                return Err(bad("CFA pattern is not Bayer"));
+            }
+            Some([p[0], p[1], p[2], p[3]])
+        }
+        _ => {
+            return Err(bad(format!(
+                "photometric {photometric} not supported, only LinearRaw and CFA"
+            )));
+        }
+    };
     for (tag, name) in [
         (50712, "LinearizationTable"),
         (50715, "BlackLevelDeltaH"),
@@ -300,8 +335,9 @@ fn parse(b: &[u8]) -> io::Result<(Metadata, Layout)> {
         }
     }
     let samples = num(277)?.unwrap_or(1.0) as usize;
-    if samples != 3 {
-        return Err(bad(format!("{samples} samples per pixel, expected 3")));
+    let want = if cfa.is_some() { 1 } else { 3 };
+    if samples != want {
+        return Err(bad(format!("{samples} samples per pixel, expected {want}")));
     }
     if num(284)?.unwrap_or(1.0) != 1.0 {
         return Err(bad("planar layout not supported"));
@@ -414,6 +450,7 @@ fn parse(b: &[u8]) -> io::Result<(Metadata, Layout)> {
         iso: exif_num(34855)?.map(|v| v as u32),
         exposure_time: exif_num(33434)?,
         f_number: exif_num(33437)?,
+        cfa,
     };
     if md.color_matrix[0].is_none() {
         return Err(bad("missing ColorMatrix1"));
@@ -421,11 +458,13 @@ fn parse(b: &[u8]) -> io::Result<(Metadata, Layout)> {
     Ok((md, Layout { segments }))
 }
 
-/// Fails on opcodes that would change the image and are not implemented.
+/// Fails on opcodes that would change the image and are not implemented. Mosaics apply the
+/// GainMap opcodes of OpcodeList2.
 fn check_opcodes(md: &Metadata) -> io::Result<()> {
     for (list, ops) in &md.opcodes {
         for op in ops {
-            if !(op.optional() || op.is_identity_gain_map()) {
+            let applied = md.cfa.is_some() && list == "OpcodeList2" && op.id == 9;
+            if !(applied || op.optional() || op.is_identity_gain_map()) {
                 return Err(bad(format!(
                     "{list} contains non-optional opcode {}, not implemented",
                     op.id
@@ -494,6 +533,9 @@ pub struct Raw {
 pub fn read(b: &[u8]) -> io::Result<Raw> {
     let (md, layout) = parse(b)?;
     check_opcodes(&md)?;
+    if md.cfa.is_some() {
+        return read_mosaic(b, md, &layout);
+    }
     if md.compression != COMPRESSION_JPEG_XL && md.compression != COMPRESSION_LOSSLESS_JPEG {
         return Err(bad(format!(
             "compression {} not supported, only JPEG XL and lossless JPEG",
@@ -540,6 +582,92 @@ pub fn read(b: &[u8]) -> io::Result<Raw> {
     full.truncate(cw * ch * 3);
     full.shrink_to_fit();
     let data = full;
+    Ok(Raw {
+        md,
+        width: cw,
+        height: ch,
+        data,
+    })
+}
+
+/// Black and white levels of a demosaiced mosaic as [`read_mosaic`] stores it: the offset keeps
+/// noise below black, and the range leaves room for lens-shading gains and interpolation
+/// overshoot above white (65535 is 7.9 times white).
+const MOSAIC_BLACK: f64 = 512.0;
+const MOSAIC_RANGE: f64 = 8191.0;
+
+/// Reads an uncompressed Bayer mosaic: black subtracted and scaled to 0..1 at white, the
+/// GainMap opcodes of OpcodeList2 (lens shading) applied, demosaiced, then stored as integers
+/// on a finer scale whose levels replace the file's, so the result reads like LinearRaw.
+fn read_mosaic(b: &[u8], mut md: Metadata, layout: &Layout) -> io::Result<Raw> {
+    if md.compression != COMPRESSION_NONE || md.bits_per_sample != 16 {
+        return Err(bad(format!(
+            "mosaic with compression {} and {} bits not supported, only uncompressed 16-bit",
+            md.compression, md.bits_per_sample
+        )));
+    }
+    let (w, h) = (md.width, md.height);
+    let mut raw = vec![0u16; w * h];
+    let le = b.get(..2) == Some(b"II");
+    for &(off, n, x0, y0, sw, sh) in &layout.segments {
+        let (cols, rows) = (sw.min(w.saturating_sub(x0)), sh.min(h.saturating_sub(y0)));
+        let data = b
+            .get(off..off + n)
+            .ok_or_else(|| bad("image data outside the file"))?;
+        if data.len() < sw * rows * 2 {
+            return Err(bad("strip shorter than its rows"));
+        }
+        for y in 0..rows {
+            let src = &data[y * sw * 2..][..cols * 2];
+            let dst = &mut raw[(y0 + y) * w + x0..][..cols];
+            for (d, s) in dst.iter_mut().zip(src.chunks_exact(2)) {
+                *d = if le {
+                    u16::from_le_bytes([s[0], s[1]])
+                } else {
+                    u16::from_be_bytes([s[0], s[1]])
+                };
+            }
+        }
+    }
+
+    let [top, left, bottom, right] = md.active_area;
+    let [ox, oy, cw, ch] = md.default_crop;
+    if bottom > h || right > w || ox + cw > right - left || oy + ch > bottom - top {
+        return Err(bad("crop outside the image"));
+    }
+    let (aw, ah) = (right - left, bottom - top);
+    let (br, bc) = md.black_dim;
+    let black: Vec<f32> = (0..br * bc).map(|i| md.black[i * 3] as f32).collect();
+    let mean_black = black.iter().sum::<f32>() / black.len() as f32;
+    let scale = 1.0 / (md.white[0] as f32 - mean_black);
+    let mut m = vec![0f32; aw * ah];
+    parallel::for_chunks(&mut m, aw, |start, row: &mut [f32]| {
+        let y = start / aw;
+        let src = &raw[(top + y) * w + left..][..aw];
+        for (x, (o, &v)) in row.iter_mut().zip(src).enumerate() {
+            *o = (v as f32 - black[(y % br) * bc + x % bc]) * scale;
+        }
+    });
+    drop(raw);
+    for (list, ops) in &md.opcodes {
+        for op in ops.iter().filter(|op| list == "OpcodeList2" && op.id == 9) {
+            crate::bayer::GainMap::parse(op)?.apply(&mut m, aw, ah);
+        }
+    }
+    let rgb = crate::bayer::demosaic(&m, aw, ah, md.cfa.unwrap());
+    drop(m);
+    let mut data = vec![0u16; cw * ch * 3];
+    let (k, off) = (MOSAIC_RANGE as f32, MOSAIC_BLACK as f32);
+    parallel::for_chunks(&mut data, cw * 3, |start, row: &mut [u16]| {
+        let y = start / (cw * 3);
+        let src = &rgb[((oy + y) * aw + ox) * 3..][..cw * 3];
+        for (o, &v) in row.iter_mut().zip(src) {
+            *o = (v * k + off).round().clamp(0.0, 65535.0) as u16;
+        }
+    });
+    md.black_dim = (1, 1);
+    md.black = vec![MOSAIC_BLACK; 3];
+    md.white = [MOSAIC_BLACK + MOSAIC_RANGE; 3];
     Ok(Raw {
         md,
         width: cw,

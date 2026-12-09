@@ -1,20 +1,27 @@
-"""Reader for LinearRaw DNG files (demosaiced RGB, as written by Samsung Expert RAW / Pro mode).
+"""Reader for DNG files: LinearRaw (demosaiced RGB, as written by Samsung Expert RAW / Pro mode)
+and uncompressed 2 x 2 Bayer mosaics (as written by Camera2 apps).
 
 Decoding of the compressed payload (JPEG XL, compression 52546, or lossless JPEG, compression 7)
 is delegated to tifffile + imagecodecs. This module turns the TIFF structure into normalized
 scene-referred camera RGB plus the metadata needed for colour processing.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import tifffile
 
+from .bayer import apply_gain_map, demosaic
 from .opcodes import Opcode, parse_gain_map, parse_opcode_list
 
 PHOTOMETRIC_LINEAR_RAW = 34892
+PHOTOMETRIC_CFA = 32803
+# Levels of a demosaiced mosaic as stored (see core/src/dng.rs): the offset keeps noise below
+# black, the range leaves room for lens-shading gains above white.
+MOSAIC_BLACK = 512.0
+MOSAIC_RANGE = 8191.0
 
 
 class UnsupportedDngError(ValueError):
@@ -79,6 +86,8 @@ class DngMetadata:
     f_number: float | None
     has_preview: bool
     exif: dict = field(repr=False, default_factory=dict)
+    # colours of a 2 x 2 Bayer pattern (0 R, 1 G, 2 B) from ActiveArea's top left; None for LinearRaw
+    cfa: tuple[int, int, int, int] | None = None
 
 
 @dataclass
@@ -110,9 +119,20 @@ def read_metadata(tif: tifffile.TiffFile, path: Path) -> DngMetadata:
     tags = page.tags
     if "DNGVersion" not in tags:
         raise UnsupportedDngError(f"{path}: not a DNG (no DNGVersion tag)")
-    if int(page.photometric) != PHOTOMETRIC_LINEAR_RAW:
+    cfa = None
+    if int(page.photometric) == PHOTOMETRIC_CFA:
+        if tuple(tags["CFARepeatPatternDim"].value) != (2, 2):
+            raise UnsupportedDngError(f"{path}: only 2 x 2 CFA patterns are supported")
+        if "CFAPlaneColor" in tags and tuple(tags["CFAPlaneColor"].value) != (0, 1, 2):
+            raise UnsupportedDngError(f"{path}: CFAPlaneColor other than red, green, blue")
+        if (int(tags["CFALayout"].value) if "CFALayout" in tags else 1) != 1:
+            raise UnsupportedDngError(f"{path}: CFALayout other than rectangular")
+        cfa = tuple(int(v) for v in tags["CFAPattern"].value)
+        if sorted(cfa) != [0, 1, 1, 2]:
+            raise UnsupportedDngError(f"{path}: CFA pattern is not Bayer")
+    elif int(page.photometric) != PHOTOMETRIC_LINEAR_RAW:
         raise UnsupportedDngError(
-            f"{path}: photometric {int(page.photometric)} not supported, only LinearRaw"
+            f"{path}: photometric {int(page.photometric)} not supported, only LinearRaw and CFA"
         )
     if "LinearizationTable" in tags:
         raise UnsupportedDngError(f"{path}: LinearizationTable not supported yet")
@@ -177,7 +197,7 @@ def read_metadata(tif: tifffile.TiffFile, path: Path) -> DngMetadata:
             int(tags["CalibrationIlluminant1"].value) if "CalibrationIlluminant1" in tags else 0,
             int(tags["CalibrationIlluminant2"].value) if "CalibrationIlluminant2" in tags else None,
         ),
-        analog_balance=ab if ab is not None else np.ones(samples),
+        analog_balance=ab if ab is not None else np.ones(3),
         noise_profile=noise,
         active_area=active,
         default_crop=crop,
@@ -188,6 +208,7 @@ def read_metadata(tif: tifffile.TiffFile, path: Path) -> DngMetadata:
         f_number=_ratio(f_number),
         has_preview=bool(page.pages),
         exif=exif,
+        cfa=cfa,
     )
 
 
@@ -208,6 +229,8 @@ def _check_opcodes(md: DngMetadata) -> None:
     """Fail loudly on opcodes that would change the image and that we do not implement."""
     for list_name, ops in md.opcodes.items():
         for op in ops:
+            if md.cfa is not None and list_name == "OpcodeList2" and op.opcode_id == 9:
+                continue  # applied by _read_mosaic
             if op.opcode_id == 9 and parse_gain_map(op).is_identity:
                 continue
             if op.optional:
@@ -238,11 +261,40 @@ def read_dng(path: str | Path) -> DngImage:
         md = read_metadata(tif, path)
         _check_opcodes(md)
         raw = tif.pages[0].asarray()
+    if md.cfa is not None:
+        return _read_mosaic(raw, md)
     top, left, bottom, right = md.active_area
     raw = raw[top:bottom, left:right]
     ox, oy, cw, ch = md.default_crop
     raw = raw[oy : oy + ch, ox : ox + cw]
     return DngImage(md, raw)
+
+
+def _read_mosaic(raw: np.ndarray, md: DngMetadata) -> DngImage:
+    """Black subtracted and scaled to 0..1 at white, OpcodeList2 GainMaps applied, demosaiced and
+    stored as integers on a finer scale whose levels replace the file's."""
+    if md.compression != 1 or raw.dtype != np.uint16:
+        raise UnsupportedDngError(f"{md.path}: only uncompressed 16-bit mosaics are supported")
+    top, left, bottom, right = md.active_area
+    m = raw[top:bottom, left:right].astype(np.float32)
+    h, w = m.shape
+    black = md.black_level[:, :, 0].astype(np.float32)
+    rows, cols = black.shape
+    m -= np.tile(black, (-(-h // rows), -(-w // cols)))[:h, :w]
+    m *= np.float32(1.0) / (np.float32(md.white_level[0]) - black.mean(dtype=np.float32))
+    for op in md.opcodes.get("OpcodeList2", []):
+        if op.opcode_id == 9:
+            apply_gain_map(m, parse_gain_map(op))
+    rgb = demosaic(m, md.cfa)
+    ox, oy, cw, ch = md.default_crop
+    rgb = rgb[oy : oy + ch, ox : ox + cw]
+    out = np.clip(np.round(rgb * np.float32(MOSAIC_RANGE) + np.float32(MOSAIC_BLACK)), 0, 65535)
+    md = replace(
+        md,
+        black_level=np.full((1, 1, 3), MOSAIC_BLACK),
+        white_level=np.full(3, MOSAIC_BLACK + MOSAIC_RANGE),
+    )
+    return DngImage(md, out.astype(np.uint16))
 
 
 def read_preview(path: str | Path) -> np.ndarray | None:
