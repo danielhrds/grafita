@@ -407,7 +407,8 @@ impl ExposureStats {
     /// Whether [`auto_ev`](Self::auto_ev) is held back by `auto_max_boost_ev` or `auto_max_cut_ev`.
     pub fn auto_limited(&self, p: &Params) -> bool {
         let raw = self.auto_wanted(p);
-        p.auto_exposure > 0.0 && (raw > p.auto_max_boost_ev as f64 || raw < -(p.auto_max_cut_ev as f64))
+        p.auto_exposure > 0.0
+            && (raw > p.auto_max_boost_ev as f64 || raw < -(p.auto_max_cut_ev as f64))
     }
 
     pub fn auto_ev(&self, p: &Params) -> f64 {
@@ -611,14 +612,40 @@ fn orientation_steps(o: u32) -> (usize, bool) {
 
 /// Applies `m` to every pixel and turns the frame upright in the same pass.
 pub fn apply_matrix_oriented(img: &Image, m: &M64, orientation: u32) -> Image {
+    let (ow, oh) = oriented_size(img, orientation);
+    Image::from_vec(
+        ow,
+        oh,
+        apply_matrix_oriented_rows(img, m, orientation, 0, oh),
+    )
+}
+
+/// Width and height of `img` once turned upright.
+pub fn oriented_size(img: &Image, orientation: u32) -> (usize, usize) {
+    let (k, _) = orientation_steps(orientation);
+    if k % 2 == 1 {
+        (img.height, img.width)
+    } else {
+        (img.width, img.height)
+    }
+}
+
+/// Rows `y0..y1` of [`apply_matrix_oriented`], without the rest of the frame.
+pub fn apply_matrix_oriented_rows(
+    img: &Image,
+    m: &M64,
+    orientation: u32,
+    y0: usize,
+    y1: usize,
+) -> Vec<f32> {
     let (k, flip) = orientation_steps(orientation);
     let (w, h) = (img.width, img.height);
-    let (ow, oh) = if k % 2 == 1 { (h, w) } else { (w, h) };
+    let (ow, _) = oriented_size(img, orientation);
     let m32 = m.map(|r| r.map(|v| v as f32));
-    let mut out = Image::uninit(ow, oh);
+    let mut out = crate::buf::take(ow * (y1 - y0) * 3);
     let src = &img.data;
-    parallel::for_chunks(&mut out.data, ow * 3, |start, row: &mut [f32]| {
-        let y = start / (ow * 3);
+    parallel::for_chunks(&mut out, ow * 3, |start, row: &mut [f32]| {
+        let y = y0 + start / (ow * 3);
         for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let (sy, sx) = match k {
                 1 => (x, w - 1 - y),
@@ -728,16 +755,27 @@ mod tests {
     #[test]
     fn measured_exposure_gives_the_same_correction_for_any_auto_parameters() {
         let (w, h) = (300, 200);
-        let data = (0..w * h * 3).map(|i| ((i * 7919 % 1000) as f32 / 1000.0).powi(3)).collect();
+        let data = (0..w * h * 3)
+            .map(|i| ((i * 7919 % 1000) as f32 / 1000.0).powi(3))
+            .collect();
         let lin = Image::from_vec(w, h, data);
         let (y_row, baseline) = ([0.3, 0.6, 0.1], 1.4);
         let stats = exposure_stats(&lin, y_row, baseline);
         let mut p = Params::default();
-        for (key, v) in [("auto_key", 0.9), ("auto_highlight_weight", 0.2), ("auto_max_boost_ev", 0.5),
-            ("auto_max_cut_ev", 0.1), ("auto_exposure", 0.5), ("auto_exposure", 0.0)]
-        {
+        for (key, v) in [
+            ("auto_key", 0.9),
+            ("auto_highlight_weight", 0.2),
+            ("auto_max_boost_ev", 0.5),
+            ("auto_max_cut_ev", 0.1),
+            ("auto_exposure", 0.5),
+            ("auto_exposure", 0.0),
+        ] {
             p.apply(&format!("{key} = {v}")).unwrap();
-            assert_eq!(stats.auto_ev(&p), auto_exposure(&lin, y_row, baseline, &p), "{key}");
+            assert_eq!(
+                stats.auto_ev(&p),
+                auto_exposure(&lin, y_row, baseline, &p),
+                "{key}"
+            );
         }
     }
 

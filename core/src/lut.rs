@@ -116,10 +116,15 @@ impl Lut3D {
     }
 
     pub fn apply(&self, img: &Image) -> Image {
-        let mut out = Image::uninit(img.width, img.height);
-        let row = img.width * 3;
-        for_chunks(&mut out.data, row, |start, dst| {
-            let src = &img.data[start..start + dst.len()];
+        Image::from_vec(img.width, img.height, self.apply_rows(&img.data, img.width))
+    }
+
+    /// The table on rows of a `width` pixels wide frame.
+    pub fn apply_rows(&self, src: &[f32], width: usize) -> Vec<f32> {
+        let mut out = crate::buf::take(src.len());
+        let row = width * 3;
+        for_chunks(&mut out, row, |start, dst| {
+            let src = &src[start..start + dst.len()];
             for (s, d) in src
                 .as_chunks::<3>()
                 .0

@@ -146,6 +146,17 @@ pub fn gaussian_blur(src: &[f32], w: usize, ch: usize, sigma: f64) -> Vec<f32> {
     b
 }
 
+/// [`gaussian_blur`] written over `data`, with one buffer of scratch instead of two.
+pub fn gaussian_blur_in_place(data: &mut [f32], w: usize, ch: usize, sigma: f64) {
+    let r = box_radius(sigma);
+    let mut a = buf::take(data.len());
+    box_y_into(data, &mut a, w, ch, r);
+    box_y_into(&a, data, w, ch, r);
+    box_y_into(data, &mut a, w, ch, r);
+    box_x_into(&a, data, w, ch, r, 3);
+    buf::give(a);
+}
+
 /// Weights of a Gaussian of `sigma` pixels for a reduced image, where the blur it stands for is
 /// often below a pixel: up to 1 pixel a three-tap kernel of the same variance, above that the
 /// sampled Gaussian out to 3 sigma.
@@ -324,44 +335,135 @@ pub fn resize_ch_mapped<F: Fn(f32) -> f32 + Sync>(
     bbox: Option<(f64, f64, f64, f64)>,
     map: F,
 ) -> Vec<f32> {
-    let (x0, y0, x1, y1) = bbox.unwrap_or((0.0, 0.0, w as f64, h as f64));
-    let cx = coeffs(filter, w, x0, x1, out_w);
-    let cy = coeffs(filter, h, y0, y1, out_h);
-    let (row_in, row_out) = (w * ch, out_w * ch);
-    let mut tmp = buf::take(row_out * h);
-    for_chunks(&mut tmp, row_out, |start, dst| {
-        let y = start / row_out;
-        let line = &src[y * row_in..(y + 1) * row_in];
-        for xx in 0..out_w {
-            let (k, base) = (&cx.weights[xx], cx.first[xx]);
-            for c in 0..ch {
-                let mut acc = 0.0f64;
-                for (i, &kv) in k.iter().enumerate() {
-                    acc += kv * map(line[(base + i) * ch + c]) as f64;
-                }
-                dst[xx * ch + c] = acc as f32;
-            }
-        }
-    });
-    let mut out = buf::take(row_out * out_h);
-    for_parts(&mut out, row_out, |start, part| {
-        let mut acc = vec![0.0f64; row_out];
-        for (j, dst) in part.chunks_mut(row_out).enumerate() {
-            let yy = start / row_out + j;
-            acc.iter_mut().for_each(|a| *a = 0.0);
-            for (i, &kv) in cy.weights[yy].iter().enumerate() {
-                let line = &tmp[(cy.first[yy] + i) * row_out..][..row_out];
-                for (a, &v) in acc.iter_mut().zip(line) {
-                    *a += kv * v as f64;
-                }
-            }
-            for (d, a) in dst.iter_mut().zip(&acc) {
-                *d = *a as f32;
-            }
-        }
-    });
+    let r = Resizer::new(filter, w, h, ch, out_w, out_h, bbox);
+    let tmp = r.horizontal_mapped(src, map);
+    let out = r.vertical(&tmp, 0, 0, out_h);
     buf::give(tmp);
     out
+}
+
+/// A resize split into its two passes, so it can run on bands of rows: the horizontal pass
+/// works row by row on any run of source rows, and the vertical pass makes any run of output
+/// rows from the horizontally resized source rows it reads. Every output value is computed
+/// with the same operations as a whole resize, so bands put together give the same image.
+pub struct Resizer {
+    cx: Coeffs,
+    cy: Coeffs,
+    pub w: usize,
+    pub h: usize,
+    pub ch: usize,
+    pub out_w: usize,
+    pub out_h: usize,
+}
+
+impl Resizer {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        filter: Filter,
+        w: usize,
+        h: usize,
+        ch: usize,
+        out_w: usize,
+        out_h: usize,
+        bbox: Option<(f64, f64, f64, f64)>,
+    ) -> Self {
+        let (x0, y0, x1, y1) = bbox.unwrap_or((0.0, 0.0, w as f64, h as f64));
+        Self {
+            cx: coeffs(filter, w, x0, x1, out_w),
+            cy: coeffs(filter, h, y0, y1, out_h),
+            w,
+            h,
+            ch,
+            out_w,
+            out_h,
+        }
+    }
+
+    /// The source rows that output rows `y0..y1` read.
+    pub fn source_rows(&self, y0: usize, y1: usize) -> std::ops::Range<usize> {
+        let first = (y0..y1).map(|y| self.cy.first[y]).min().unwrap_or(0);
+        let end = (y0..y1)
+            .map(|y| self.cy.first[y] + self.cy.weights[y].len())
+            .max()
+            .unwrap_or(first);
+        first..end.max(first)
+    }
+
+    /// Horizontal pass of whole source rows, `map` applied to every sample.
+    pub fn horizontal_mapped<F: Fn(f32) -> f32 + Sync>(&self, src: &[f32], map: F) -> Vec<f32> {
+        let (row_in, row_out) = (self.w * self.ch, self.out_w * self.ch);
+        let rows = src.len() / row_in;
+        let mut tmp = buf::take(row_out * rows);
+        let (cx, ch) = (&self.cx, self.ch);
+        for_chunks(&mut tmp, row_out, |start, dst| {
+            let y = start / row_out;
+            let line = &src[y * row_in..(y + 1) * row_in];
+            for xx in 0..self.out_w {
+                let (k, base) = (&cx.weights[xx], cx.first[xx]);
+                for c in 0..ch {
+                    let mut acc = 0.0f64;
+                    for (i, &kv) in k.iter().enumerate() {
+                        acc += kv * map(line[(base + i) * ch + c]) as f64;
+                    }
+                    dst[xx * ch + c] = acc as f32;
+                }
+            }
+        });
+        tmp
+    }
+
+    pub fn horizontal(&self, src: &[f32]) -> Vec<f32> {
+        self.horizontal_mapped(src, |v| v)
+    }
+
+    /// Output rows `y0..y1` from `tmp`, the horizontal pass of source rows from `first` on.
+    pub fn vertical(&self, tmp: &[f32], first: usize, y0: usize, y1: usize) -> Vec<f32> {
+        let row_out = self.out_w * self.ch;
+        let cy = &self.cy;
+        let mut out = buf::take(row_out * (y1 - y0));
+        for_parts(&mut out, row_out, |start, part| {
+            let mut acc = vec![0.0f64; row_out];
+            for (j, dst) in part.chunks_mut(row_out).enumerate() {
+                let yy = y0 + start / row_out + j;
+                acc.iter_mut().for_each(|a| *a = 0.0);
+                for (i, &kv) in cy.weights[yy].iter().enumerate() {
+                    let line = &tmp[(cy.first[yy] + i - first) * row_out..][..row_out];
+                    for (a, &v) in acc.iter_mut().zip(line) {
+                        *a += kv * v as f64;
+                    }
+                }
+                for (d, a) in dst.iter_mut().zip(&acc) {
+                    *d = *a as f32;
+                }
+            }
+        });
+        out
+    }
+
+    /// Output rows `y0..y1` of the resize of `src`, a whole source image.
+    pub fn rows(&self, src: &[f32], y0: usize, y1: usize) -> Vec<f32> {
+        let r = self.source_rows(y0, y1);
+        let row_in = self.w * self.ch;
+        let tmp = self.horizontal(&src[r.start * row_in..r.end * row_in]);
+        let out = self.vertical(&tmp, r.start, y0, y1);
+        buf::give(tmp);
+        out
+    }
+
+    /// One output value (channel `c` at `x`, `y`) of the resize of `src`, a whole source image.
+    pub fn sample(&self, src: &[f32], x: usize, y: usize, c: usize) -> f32 {
+        let (kx, bx) = (&self.cx.weights[x], self.cx.first[x]);
+        let mut acc = 0.0f64;
+        for (i, &kv) in self.cy.weights[y].iter().enumerate() {
+            let line = &src[(self.cy.first[y] + i) * self.w * self.ch..];
+            let mut h = 0.0f64;
+            for (j, &kh) in kx.iter().enumerate() {
+                h += kh * line[(bx + j) * self.ch + c] as f64;
+            }
+            acc += kv * (h as f32) as f64;
+        }
+        acc as f32
+    }
 }
 
 /// Pillow `Image.reduce(f)` of one float plane: mean of each f x f block, partial blocks at the

@@ -7,7 +7,7 @@ use crate::buf;
 use crate::image::Image;
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
-use crate::resample::{Filter, gaussian_blur, reduce_ch, resize_ch};
+use crate::resample::{Filter, Resizer, gaussian_blur, reduce_ch};
 
 const BOUNCES: usize = 3;
 const DECAY: f64 = 0.5;
@@ -21,44 +21,74 @@ pub fn kernel(radius_px: f64) -> Vec<(f32, f64)> {
         .collect()
 }
 
-fn spread(rgb: &[f32], w: usize, h: usize, radius_px: f64) -> Vec<f32> {
-    let f = ((radius_px / MIN_SIGMA).floor() as usize).max(1);
-    let (reduced, sw, sh) = if f == 1 {
-        (None, w, h)
-    } else {
-        let (r, sw, sh) = reduce_ch(rgb, w, h, 3, f);
-        (Some(r), sw, sh)
-    };
-    let src = reduced.as_deref().unwrap_or(rgb);
-    let mut field = buf::zeros(src.len());
-    for (k, s) in kernel(radius_px) {
-        let b = gaussian_blur(src, sw, 3, s / f as f64);
-        for_chunks(&mut field, 3 * 4096, |start, part| {
-            for (o, v) in part.iter_mut().zip(&b[start..]) {
-                *o += k * v;
-            }
-        });
-        buf::give(b);
-    }
+/// Size of the blocks the frame is averaged over before the blur (1: none).
+pub fn reduction(w: usize, h: usize, radius: f32) -> usize {
+    let radius_px = radius as f64 * w.max(h) as f64;
+    ((radius_px / MIN_SIGMA).floor() as usize).max(1)
+}
+
+/// The positive part of rows of a `w` pixels wide frame, averaged over `f` x `f` blocks. Rows
+/// taken in runs that start at multiples of `f` give, put together, the reduction of the frame.
+pub fn reduce_rows(rows: &[f32], w: usize, f: usize) -> Vec<f32> {
+    let pos = map_px::<3, 3, _>(rows, |_, v| v.map(|x| x.max(0.0)));
     if f == 1 {
-        return field;
+        return pos;
     }
-    if let Some(r) = reduced {
-        buf::give(r);
+    let (r, _, _) = reduce_ch(&pos, w, rows.len() / (3 * w), 3, f);
+    buf::give(pos);
+    r
+}
+
+/// The halation field of a frame, kept at the reduced size it is blurred at and brought to
+/// full size a band of rows at a time.
+pub struct Field {
+    small: Vec<f32>,
+    up: Option<Resizer>,
+    w: usize,
+}
+
+impl Field {
+    /// The field of a `w` x `h` frame from [`reduce_rows`] of all of it.
+    pub fn new(reduced: Vec<f32>, w: usize, h: usize, radius: f32) -> Self {
+        let radius_px = radius as f64 * w.max(h) as f64;
+        let f = reduction(w, h, radius);
+        let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
+        let mut small = buf::zeros(reduced.len());
+        for (k, s) in kernel(radius_px) {
+            let b = gaussian_blur(&reduced, sw, 3, s / f as f64);
+            for_chunks(&mut small, 3 * 4096, |start, part| {
+                for (o, v) in part.iter_mut().zip(&b[start..]) {
+                    *o += k * v;
+                }
+            });
+            buf::give(b);
+        }
+        buf::give(reduced);
+        let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
+        let up = (f > 1).then(|| Resizer::new(Filter::Bilinear, sw, sh, 3, w, h, bbox));
+        Self { small, up, w }
     }
-    let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
-    let out = resize_ch(Filter::Bilinear, &field, sw, sh, 3, w, h, bbox);
-    buf::give(field);
-    out
+
+    /// Rows `y0..y1` of the field.
+    pub fn rows(&self, y0: usize, y1: usize) -> Vec<f32> {
+        match &self.up {
+            Some(r) => r.rows(&self.small, y0, y1),
+            None => buf::copy(&self.small[y0 * self.w * 3..y1 * self.w * 3]),
+        }
+    }
+}
+
+impl Drop for Field {
+    fn drop(&mut self) {
+        buf::give(std::mem::take(&mut self.small));
+    }
 }
 
 /// The blurred light the halo is made of, for `halation_radius` (a fraction of the long side).
 pub fn field(ws: &Image, radius: f32) -> Vec<f32> {
-    let radius_px = radius as f64 * ws.width.max(ws.height) as f64;
-    let pos = map_px::<3, 3, _>(&ws.data, |_, v| v.map(|x| x.max(0.0)));
-    let field = spread(&pos, ws.width, ws.height, radius_px);
-    buf::give(pos);
-    field
+    let f = reduction(ws.width, ws.height, radius);
+    let reduced = reduce_rows(&ws.data, ws.width, f);
+    Field::new(reduced, ws.width, ws.height, radius).rows(0, ws.height)
 }
 
 /// Adds a `field` from [`field`] to `ws` with the strengths in `p`.
@@ -69,15 +99,20 @@ pub fn combine(ws: &Image, field: &[f32], p: &Params) -> Image {
 /// [`combine`] for the frame scaled by `gain`. The field is linear in the frame (a blur of its
 /// positive part), so a frame that only changed exposure reuses the field of the original.
 pub fn combine_scaled(ws: &Image, field: &[f32], p: &Params, gain: f32) -> Image {
-    let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
     let mut out = ws.clone();
-    update_px::<3, _>(&mut out.data, |i, px| {
+    combine_in_place(&mut out.data, field, p, gain);
+    out
+}
+
+/// [`combine_scaled`] written over `px`, any run of pixels with the field of the same pixels.
+pub fn combine_in_place(px: &mut [f32], field: &[f32], p: &Params, gain: f32) {
+    let a = [p.halation_amount, p.halation_amount * p.halation_tint, 0.0];
+    update_px::<3, _>(px, |i, px| {
         for c in 0..3 {
             let v = (px[c] + a[c] * field[i * 3 + c]) / (1.0 + a[c]);
             px[c] = if gain == 1.0 { v } else { gain * v };
         }
     });
-    out
 }
 
 pub fn apply(ws: &Image, p: &Params) -> Image {

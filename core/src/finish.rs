@@ -72,10 +72,21 @@ pub fn active(p: &Params) -> bool {
     tone_active(p) || p.finish_soften > 0.0
 }
 
+/// Width (pixels) of the soften blur on a frame of long side `long`, or None when soften is
+/// off or the blur too small.
+pub fn soften_sigma(p: &Params, long: usize) -> Option<f64> {
+    let sigma = p.finish_soften_radius as f64 * long as f64 / REFERENCE_SIDE;
+    (p.finish_soften > 0.0 && sigma >= 0.3).then_some(sigma)
+}
+
+/// Rows above and below a band that its soften blur reads, on a frame of long side `long`.
+pub fn soften_margin(p: &Params, long: usize) -> usize {
+    soften_sigma(p, long).map_or(0, |s| 3 * box_radius(s))
+}
+
 /// The blur `finish_soften` mixes in, or None when soften is off or the blur too small.
 pub fn soften_blur(img: &Image, p: &Params) -> Option<Vec<f32>> {
-    let sigma = p.finish_soften_radius as f64 * img.width.max(img.height) as f64 / REFERENCE_SIDE;
-    (p.finish_soften > 0.0 && sigma >= 0.3).then(|| gaussian_blur(&img.data, img.width, 3, sigma))
+    soften_sigma(p, img.width.max(img.height)).map(|s| gaussian_blur(&img.data, img.width, 3, s))
 }
 
 /// [`soften_blur`] of an image reduced from one whose long side is `full_long`: the blur the
@@ -109,13 +120,19 @@ pub fn apply(img: &Image, p: &Params) -> Image {
 
 /// [`apply`] with the soften blur already computed.
 pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
-    if !active(p) {
-        return img.clone();
-    }
     let mut out = img.clone();
+    apply_in_place(&mut out.data, blur, p);
+    out
+}
+
+/// [`apply_with`] on any run of pixels, with the blur of the same pixels.
+pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
+    if !active(p) {
+        return;
+    }
     if let Some(blur) = blur {
         let s = p.finish_soften;
-        update_px::<3, _>(&mut out.data, |i, px| {
+        update_px::<3, _>(px, |i, px| {
             for c in 0..3 {
                 px[c] += s * (blur[i * 3 + c] - px[c]);
             }
@@ -126,7 +143,7 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
         let (hs, hc) = (hs as f32, hc as f32);
         let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
         let mid = (p.finish_mid_darken > 0.0).then(|| &*MID_SHAPE);
-        update_px::<3, _>(&mut out.data, |_, px| {
+        update_px::<3, _>(px, |_, px| {
             let mut lab = linear_to_oklab(px.map(eotf));
             let l = lab[0];
             if p.finish_saturation != 1.0 {
@@ -167,9 +184,8 @@ pub fn apply_with(img: &Image, blur: Option<&[f32]>, p: &Params) -> Image {
             *px = oklab_to_linear(lab).map(oetf);
         });
     } else {
-        out.data.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        px.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
     }
-    out
 }
 
 #[cfg(test)]
@@ -208,7 +224,10 @@ mod tests {
         p.finish_shadows = 0.2;
         let out = apply(&img, &p);
         for px in out.data.chunks(3) {
-            assert!((px[0] - px[1]).abs() < 1e-3 && (px[1] - px[2]).abs() < 1e-3, "{px:?}");
+            assert!(
+                (px[0] - px[1]).abs() < 1e-3 && (px[1] - px[2]).abs() < 1e-3,
+                "{px:?}"
+            );
         }
         assert!(out.data[0] > 0.05, "shadows open");
     }

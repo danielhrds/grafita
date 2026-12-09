@@ -13,7 +13,7 @@ use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::parallel::{map_px, update_px};
 use crate::params::Params;
-use crate::resample::{gaussian_blur, resize};
+use crate::resample::{Filter, Resizer, box_radius, gaussian_blur, gaussian_blur_in_place};
 
 const SATURATION_LO: f32 = 0.18;
 const SATURATION_HI: f32 = 0.40;
@@ -84,33 +84,92 @@ impl GreyAxis {
     }
 }
 
-/// Hue of the light-weighted mean of scene (a, b) over AREA of the long side.
-fn area_hue(src: &[f32], w: &[f32], width: usize, height: usize) -> Vec<f32> {
+/// Size of the reduced copy the area hue is measured on, for a `w` x `h` frame.
+fn area_size(width: usize, height: usize) -> (usize, usize) {
     let f = ((width.max(height) as f64 / AREA_SIDE).round_ties_even() as usize).max(1);
-    let (sh, sw) = ((height / f).max(1), (width / f).max(1));
-    let a: Vec<f32> = w
+    ((width / f).max(1), (height / f).max(1))
+}
+
+/// The light-weighted scene (a, b) planes of any run of pixels.
+fn weighted_ab(src: &[f32], w: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let a = w
         .iter()
         .enumerate()
         .map(|(i, k)| k * src[i * 3 + 1])
         .collect();
-    let b: Vec<f32> = w
+    let b = w
         .iter()
         .enumerate()
         .map(|(i, k)| k * src[i * 3 + 2])
         .collect();
-    let (sa, sb) = (
-        resize(&a, width, height, sw, sh, None),
-        resize(&b, width, height, sw, sh, None),
-    );
-    let small: Vec<f32> = sa.iter().zip(&sb).flat_map(|(x, y)| [*x, *y]).collect();
-    let small = gaussian_blur(&small, sw, 2, AREA * sw.max(sh) as f64);
-    let ua: Vec<f32> = small.iter().step_by(2).copied().collect();
-    let ub: Vec<f32> = small.iter().skip(1).step_by(2).copied().collect();
-    let (ba, bb) = (
-        resize(&ua, sw, sh, width, height, None),
-        resize(&ub, sw, sh, width, height, None),
-    );
-    ba.iter().zip(&bb).map(|(x, y)| y.atan2(*x)).collect()
+    (a, b)
+}
+
+/// The hue of the light around each pixel (see [`area_hue`]), gathered from bands of rows
+/// given top to bottom and then brought to full size a band at a time.
+pub struct AreaGather {
+    down: Resizer,
+    ta: Vec<f32>,
+    tb: Vec<f32>,
+}
+
+impl AreaGather {
+    pub fn new(width: usize, height: usize) -> Self {
+        let (sw, sh) = area_size(width, height);
+        Self {
+            down: Resizer::new(Filter::Bilinear, width, height, 1, sw, sh, None),
+            ta: Vec::with_capacity(sw * height),
+            tb: Vec::with_capacity(sw * height),
+        }
+    }
+
+    /// `src` and `w` of whole rows, as [`analyse_rows`] gives them.
+    pub fn add(&mut self, src: &[f32], w: &[f32]) {
+        let (a, b) = weighted_ab(src, w);
+        self.ta.extend(self.down.horizontal(&a));
+        self.tb.extend(self.down.horizontal(&b));
+    }
+
+    pub fn finish(self) -> Area {
+        let (sw, sh) = (self.down.out_w, self.down.out_h);
+        let sa = self.down.vertical(&self.ta, 0, 0, sh);
+        let sb = self.down.vertical(&self.tb, 0, 0, sh);
+        let small: Vec<f32> = sa.iter().zip(&sb).flat_map(|(x, y)| [*x, *y]).collect();
+        let small = gaussian_blur(&small, sw, 2, AREA * sw.max(sh) as f64);
+        Area {
+            ua: small.iter().step_by(2).copied().collect(),
+            ub: small.iter().skip(1).step_by(2).copied().collect(),
+            up: Resizer::new(Filter::Bilinear, sw, sh, 1, self.down.w, self.down.h, None),
+        }
+    }
+}
+
+/// The smoothed hue of the light over a frame, at its reduced size.
+pub struct Area {
+    ua: Vec<f32>,
+    ub: Vec<f32>,
+    up: Resizer,
+}
+
+impl Area {
+    /// The hue around each pixel of rows `y0..y1`.
+    pub fn rows(&self, y0: usize, y1: usize) -> Vec<f32> {
+        let (ba, bb) = (
+            self.up.rows(&self.ua, y0, y1),
+            self.up.rows(&self.ub, y0, y1),
+        );
+        let out = ba.iter().zip(&bb).map(|(x, y)| y.atan2(*x)).collect();
+        crate::buf::give(ba);
+        crate::buf::give(bb);
+        out
+    }
+}
+
+/// Hue of the light-weighted mean of scene (a, b) over AREA of the long side.
+fn area_hue(src: &[f32], w: &[f32], width: usize, height: usize) -> Vec<f32> {
+    let mut g = AreaGather::new(width, height);
+    g.add(src, w);
+    g.finish().rows(0, height)
 }
 
 #[inline(always)]
@@ -156,12 +215,7 @@ pub struct Analysis {
 impl Analysis {
     pub fn new(ws: &Image) -> Self {
         let (width, height) = (ws.width, ws.height);
-        let mut src = map_px::<3, 3, _>(&ws.data, |_, v| scene_oklab(v));
-        let sigma = SMOOTH * width.max(height) as f64;
-        if sigma >= 0.5 {
-            let b = gaussian_blur(&src, width, 3, sigma);
-            crate::buf::give(std::mem::replace(&mut src, b));
-        }
+        let src = smoothed(&ws.data, width, width.max(height));
         let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
         let any = w.iter().any(|&v| v != 0.0);
         Self {
@@ -187,6 +241,43 @@ impl Drop for Analysis {
     }
 }
 
+/// Scene Oklab of a `width` pixels wide run of rows, smoothed as for a frame of long side
+/// `long`.
+fn smoothed(rows: &[f32], width: usize, long: usize) -> Vec<f32> {
+    let mut src = map_px::<3, 3, _>(rows, |_, v| scene_oklab(v));
+    let sigma = SMOOTH * long as f64;
+    if sigma >= 0.5 {
+        gaussian_blur_in_place(&mut src, width, 3, sigma);
+    }
+    src
+}
+
+/// Rows above and below a band that its smoothed scene reads, for a frame of long side `long`.
+pub fn margin(long: usize) -> usize {
+    let sigma = SMOOTH * long as f64;
+    if sigma >= 0.5 {
+        3 * box_radius(sigma)
+    } else {
+        0
+    }
+}
+
+/// The smoothed scene Oklab and light weight of rows `core` of `rows`, scene-linear rows of a
+/// frame of long side `long`. Rows within [`margin`] of either end of `rows` read past it, so
+/// `core` must keep that far from the ends, except where they are the frame's own edges.
+pub fn analyse_rows(
+    rows: &[f32],
+    width: usize,
+    long: usize,
+    core: std::ops::Range<usize>,
+) -> (Vec<f32>, Vec<f32>) {
+    let all = smoothed(rows, width, long);
+    let src = crate::buf::copy(&all[core.start * width * 3..core.end * width * 3]);
+    crate::buf::give(all);
+    let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
+    (src, w)
+}
+
 /// `out` is the table's display-encoded output (clipped), `ws` its scene-linear ACEScg input.
 pub fn restore(out: &Image, ws: &Image, p: &Params, lut: &Lut3D) -> Image {
     if !active(p) {
@@ -197,17 +288,47 @@ pub fn restore(out: &Image, ws: &Image, p: &Params, lut: &Lut3D) -> Image {
 
 /// [`restore`] with the scene analysis already made.
 pub fn restore_with(out: &Image, ws: &Image, an: &Analysis, p: &Params, lut: &Lut3D) -> Image {
-    if !active(p) || !an.any {
-        return out.clone();
+    let mut res = out.clone();
+    if active(p) && an.any {
+        let area = (p.light_hue_area > 0.0).then(|| an.area());
+        restore_rows(&mut res.data, &ws.data, &an.src, &an.w, area, p, lut);
     }
-    let (src3, w) = (an.src.as_chunks::<3>().0, &an.w);
-    let area = (p.light_hue_area > 0.0).then(|| an.area());
+    res
+}
+
+/// [`restore`] written over `out`.
+pub fn restore_in_place(out: &mut Image, ws: &Image, p: &Params, lut: &Lut3D) {
+    if !active(p) {
+        return;
+    }
+    let an = Analysis::new(ws);
+    if an.any {
+        let area = (p.light_hue_area > 0.0).then(|| an.area());
+        restore_rows(&mut out.data, &ws.data, &an.src, &an.w, area, p, lut);
+    }
+}
+
+/// The light colour pass on any run of pixels: `out` the table's output, `ws` its input, `src`
+/// and `w` from [`analyse_rows`] and, when `light_hue_area` is on, the hue around each pixel.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_rows(
+    out: &mut [f32],
+    ws: &[f32],
+    src: &[f32],
+    w: &[f32],
+    area: Option<&[f32]>,
+    p: &Params,
+    lut: &Lut3D,
+) {
+    if !active(p) {
+        return;
+    }
+    let src3 = src.as_chunks::<3>().0;
     let grey = (p.light_lift > 0.0).then(|| GreyAxis::new(lut));
     let red_turn = p.light_red_hue.to_radians();
-    let ws3 = ws.data.as_chunks::<3>().0;
-    let mut res = out.clone();
+    let ws3 = ws.as_chunks::<3>().0;
     // Pixels of no weight come back unchanged (the reference converts them to Oklab and back).
-    update_px::<3, _>(&mut res.data, |i, px| {
+    update_px::<3, _>(out, |i, px| {
         let wi = w[i];
         if wi == 0.0 {
             return;
@@ -237,7 +358,6 @@ pub fn restore_with(out: &Image, ws: &Image, an: &Analysis, p: &Params, lut: &Lu
         lab[2] = c * h.sin();
         *px = fit_gamut(lab).map(oetf);
     });
-    res
 }
 
 #[cfg(test)]

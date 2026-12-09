@@ -5,7 +5,7 @@
 //! channels (the brightness) is kept.
 
 use crate::image::Image;
-use crate::parallel::map_px;
+use crate::parallel::update_px;
 use crate::params::Params;
 
 pub fn active(p: &Params) -> bool {
@@ -40,38 +40,57 @@ fn median(v: &mut [f32]) -> f32 {
     (lo + hi) / 2.0
 }
 
-/// Median colour ratio over about 250 000 pixels, scaled to unit RMS.
-fn scene_cast(img: &Image) -> [f32; 3] {
-    let (w, h) = (img.width, img.height);
-    let step = (((w * h) as f64 / 250_000.0).sqrt() as usize).max(1);
-    let mut ch: [Vec<f32>; 3] = Default::default();
-    for y in (0..h).step_by(step) {
-        for x in (0..w).step_by(step) {
-            let px: [f32; 3] = img.data[(y * w + x) * 3..][..3].try_into().unwrap();
-            let n = rms(px);
-            for c in 0..3 {
-                ch[c].push(px[c] / n);
-            }
+/// Spacing in rows and columns of the pixels the scene's colour is measured on.
+pub fn cast_step(w: usize, h: usize) -> usize {
+    (((w * h) as f64 / 250_000.0).sqrt() as usize).max(1)
+}
+
+/// Adds the colour ratios of every `step`-th pixel of `row`, one row of the frame.
+pub fn collect(row: &[f32], step: usize, samples: &mut [Vec<f32>; 3]) {
+    for px in row.as_chunks::<3>().0.iter().step_by(step) {
+        let n = rms(*px);
+        for c in 0..3 {
+            samples[c].push(px[c] / n);
         }
     }
-    let cast = ch.map(|mut v| median(&mut v).max(1e-3));
+}
+
+/// The colour of the light over the scene from the samples of [`collect`] on every
+/// [`cast_step`]-th row, raised to `chroma_vibrance_cast` ([1, 1, 1] when that is 0).
+pub fn cast(samples: [Vec<f32>; 3], p: &Params) -> [f32; 3] {
+    if p.chroma_vibrance_cast <= 0.0 {
+        return [1.0; 3];
+    }
+    let cast = samples.map(|mut v| median(&mut v).max(1e-3));
     let norm = ((cast[0] * cast[0] + cast[1] * cast[1] + cast[2] * cast[2]) / 3.0).sqrt();
-    cast.map(|v| v / norm)
+    cast.map(|v| (v / norm).powf(p.chroma_vibrance_cast))
+}
+
+fn scene_cast(img: &Image, p: &Params) -> [f32; 3] {
+    let mut samples: [Vec<f32>; 3] = Default::default();
+    if p.chroma_vibrance_cast > 0.0 {
+        let step = cast_step(img.width, img.height);
+        for row in img.data.chunks(img.width * 3).step_by(step) {
+            collect(row, step, &mut samples);
+        }
+    }
+    cast(samples, p)
 }
 
 pub fn apply(ws: &Image, p: &Params) -> Image {
+    let mut out = ws.clone();
+    apply_in_place(&mut out.data, scene_cast(ws, p), p);
+    out
+}
+
+/// Vibrance on any run of pixels, with the scene's colour from [`cast`].
+pub fn apply_in_place(px: &mut [f32], cast: [f32; 3], p: &Params) {
     let amount = p.chroma_vibrance;
-    let cast = if p.chroma_vibrance_cast > 0.0 {
-        scene_cast(ws).map(|v| v.powf(p.chroma_vibrance_cast))
-    } else {
-        [1.0; 3]
-    };
-    let data = map_px::<3, 3, _>(&ws.data, |_, px| {
-        let n = rms(px);
-        let rel = [0, 1, 2].map(|c| px[c] / n / cast[c]);
+    update_px::<3, _>(px, |_, v| {
+        let n = rms(*v);
+        let rel = [0, 1, 2].map(|c| v[c] / n / cast[c]);
         let s = 1.0 - saturation(rel);
         let gain = 1.0 + amount * s * s;
-        [0, 1, 2].map(|c| (1.0 + (rel[c] - 1.0) * gain) * cast[c] * n)
+        *v = [0, 1, 2].map(|c| (1.0 + (rel[c] - 1.0) * gain) * cast[c] * n);
     });
-    Image::from_vec(ws.width, ws.height, data)
 }

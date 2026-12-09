@@ -58,20 +58,31 @@ fn spread_rows(src: &mut [f32], w: usize, a: f32) {
 
 /// The streak light (one channel) of `ws` scaled by `gain`.
 pub fn field(ws: &Image, p: &Params, gain: f32) -> Vec<f32> {
+    field_rows(&ws.data, ws.width, ws.width.max(ws.height), p, gain)
+}
+
+/// [`field`] of whole rows of a `w` pixels wide frame whose long side is `long`. Streaks run
+/// along rows only, so each row's field needs nothing but the row.
+pub fn field_rows(rows: &[f32], w: usize, long: usize, p: &Params, gain: f32) -> Vec<f32> {
     let threshold = SCENE_GREY * 2f32.powf(p.streak_threshold_ev);
-    let mut f = map_px::<3, 1, _>(&ws.data, |_, v| {
+    let mut f = map_px::<3, 1, _>(rows, |_, v| {
         let y: f32 = (0..3).map(|i| v[i].max(0.0) * ACESCG_Y[i]).sum();
         [(gain * y - threshold).max(0.0)]
     });
-    let length = (p.streak_length * ws.width.max(ws.height) as f32).max(1.0);
-    spread_rows(&mut f, ws.width, (-1.0 / length).exp());
+    let length = (p.streak_length * long as f32).max(1.0);
+    spread_rows(&mut f, w, (-1.0 / length).exp());
     f
 }
 
 /// Adds a [`field`] to `img`.
 pub fn add(img: &mut Image, field: &[f32], p: &Params) {
+    add_rows(&mut img.data, field, p);
+}
+
+/// [`add`] on any run of pixels with the field of the same pixels.
+pub fn add_rows(px: &mut [f32], field: &[f32], p: &Params) {
     let t = tint(p.streak_hue, p.streak_color).map(|v| v * p.streak_amount);
-    update_px::<3, _>(&mut img.data, |i, px| {
+    update_px::<3, _>(px, |i, px| {
         for c in 0..3 {
             px[c] += t[c] * field[i];
         }
@@ -122,8 +133,14 @@ mod tests {
         let excess = 20.0 - SCENE_GREY * 4.0;
         let row: f32 = f[2 * w..3 * w].iter().sum();
         assert!((row - excess).abs() / excess < 1e-3, "energy kept: {row}");
-        assert!(f[2 * w + 190] > 0.0 && (f[2 * w + 190] - f[2 * w + 210]).abs() < 1e-5, "symmetric");
-        assert!(f[..2 * w].iter().chain(&f[3 * w..]).all(|&v| v == 0.0), "other rows untouched");
+        assert!(
+            f[2 * w + 190] > 0.0 && (f[2 * w + 190] - f[2 * w + 210]).abs() < 1e-5,
+            "symmetric"
+        );
+        assert!(
+            f[..2 * w].iter().chain(&f[3 * w..]).all(|&v| v == 0.0),
+            "other rows untouched"
+        );
         assert_eq!(apply(&img, &Params::default()), img);
     }
 }

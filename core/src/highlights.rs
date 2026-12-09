@@ -10,19 +10,21 @@ use std::sync::Mutex;
 
 use crate::parallel::{map_px, run, threads, update_px};
 use crate::params::Params;
-use crate::resample::{Filter, box_2d, resize, resize_ch};
+use crate::resample::{Filter, Resizer, box_2d, resize, resize_ch};
 
 const WORK_SIDE: f64 = 512.0;
 const FLOOR: f32 = 1e-6;
 
-/// Large-scale part of `log_y`: self-guided filter computed on a reduced copy, its linear
-/// coefficients scaled back up and applied at full resolution.
-pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> Vec<f32> {
+/// Size of the reduced copy the guided filter runs on, for a `w` x `h` frame.
+fn work_size(w: usize, h: usize) -> (usize, usize) {
     let f = ((w.max(h) as f64 / WORK_SIDE).round_ties_even() as usize).max(1);
-    let (sh, sw) = ((h / f).max(1), (w / f).max(1));
-    let small = resize(log_y, w, h, sw, sh, None);
+    ((w / f).max(1), (h / f).max(1))
+}
+
+/// Linear coefficients (a, b interleaved) of the self-guided filter on the reduced `small`.
+fn guided_coeffs(small: &[f32], sw: usize, sh: usize, radius: f32, eps: f32) -> Vec<f32> {
     let r = ((radius as f64 * sw.max(sh) as f64).round_ties_even() as usize).max(1);
-    let mean = box_2d(&small, sw, r);
+    let mean = box_2d(small, sw, r);
     let sq: Vec<f32> = small.iter().map(|v| v * v).collect();
     let mean_sq = box_2d(&sq, sw, r);
     let (mut a, mut b) = (vec![0.0f32; small.len()], vec![0.0f32; small.len()]);
@@ -32,9 +34,24 @@ pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> 
         b[i] = mean[i] - a[i] * mean[i];
     }
     let (a, b) = (box_2d(&a, sw, r), box_2d(&b, sw, r));
-    let ab: Vec<f32> = a.iter().zip(&b).flat_map(|(a, b)| [*a, *b]).collect();
+    a.iter().zip(&b).flat_map(|(a, b)| [*a, *b]).collect()
+}
+
+/// The base from coefficients brought to full size for the same pixels as `log_y`.
+fn apply_coeffs(ab: &[f32], log_y: &[f32]) -> Vec<f32> {
+    map_px::<2, 1, _>(ab, |i, [a, b]| [a * log_y[i] + b])
+}
+
+/// Large-scale part of `log_y`: self-guided filter computed on a reduced copy, its linear
+/// coefficients scaled back up and applied at full resolution.
+pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> Vec<f32> {
+    let (sw, sh) = work_size(w, h);
+    let small = resize(log_y, w, h, sw, sh, None);
+    let ab = guided_coeffs(&small, sw, sh, radius, eps);
     let ab = resize_ch(Filter::Bilinear, &ab, sw, sh, 2, w, h, None);
-    map_px::<2, 1, _>(&ab, |i, [a, b]| [a * log_y[i] + b])
+    let out = apply_coeffs(&ab, log_y);
+    buf::give(ab);
+    out
 }
 
 /// Change of the base (EV, <= 0) for a base in EV above mid grey.
@@ -77,8 +94,8 @@ fn middle(v: [f32; 3]) -> f32 {
     v[0].min(v[1]).max(v[0].max(v[1]).min(v[2]))
 }
 
-fn luminance(ws: &Image) -> (Vec<f32>, Vec<f32>) {
-    let y = map_px::<3, 1, _>(&ws.data, |_, v| [dot(v, ACESCG_Y)]);
+fn luminance(rgb: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let y = map_px::<3, 1, _>(rgb, |_, v| [dot(v, ACESCG_Y)]);
     let log_y = map_px::<1, 1, _>(&y, |_, [v]| [(v.max(FLOOR) / SCENE_GREY).log2()]);
     (y, log_y)
 }
@@ -93,7 +110,7 @@ fn base_of(log_y: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
 /// shifts it by log2(g): the guided filter keeps a constant offset (the mean moves with it,
 /// the variance does not), so the base can be kept while exposure changes.
 pub fn base(ws: &Image, p: &Params) -> Vec<f32> {
-    let (y, log_y) = luminance(ws);
+    let (y, log_y) = luminance(&ws.data);
     let b = base_of(&log_y, ws.width, ws.height, p);
     buf::give(log_y);
     buf::give(y);
@@ -107,23 +124,47 @@ pub fn compress(ws: &Image, p: &Params) -> Image {
 /// [`compress`] with a kept [`base`] of this frame at another exposure and the EV from that
 /// exposure to this one.
 pub fn compress_with(ws: &Image, p: &Params, kept: Option<(&[f32], f32)>) -> Image {
+    let mut out = ws.clone();
+    compress_in_place(&mut out, p, kept);
+    out
+}
+
+/// [`compress_with`] written over `ws`.
+pub fn compress_in_place(ws: &mut Image, p: &Params, kept: Option<(&[f32], f32)>) {
     if p.highlight_compress <= 0.0 {
-        return ws.clone();
+        return;
     }
-    let (y, log_y) = luminance(ws);
+    let (y, log_y) = luminance(&ws.data);
     if log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= p.highlight_compress_ev {
         buf::give(log_y);
         buf::give(y);
-        return ws.clone();
+        return;
     }
     let own = kept
         .is_none()
         .then(|| base_of(&log_y, ws.width, ws.height, p));
     let (base, shift) = kept.unwrap_or_else(|| (own.as_deref().unwrap(), 0.0));
     let top = channel_max(&ws.data);
+    squeeze(&mut ws.data, &y, &log_y, base, shift, top, p);
+    if let Some(b) = own {
+        buf::give(b);
+    }
+    buf::give(log_y);
+    buf::give(y);
+}
+
+/// The compression itself, on any run of pixels with their luminance, its log and the base.
+fn squeeze(
+    px: &mut [f32],
+    y: &[f32],
+    log_y: &[f32],
+    base: &[f32],
+    shift: f32,
+    top: [f32; 3],
+    p: &Params,
+) {
     let inv = top.map(|t| 1.0 / t.max(FLOOR));
-    let mut out = ws.clone();
-    update_px::<3, _>(&mut out.data, |i, o| {
+    update_px::<3, _>(px, |i, o| {
         let base_i = base[i] + shift;
         let mut delta = compression_ev(base_i, p);
         let squeezed = (delta * -0.5).clamp(0.0, 1.0);
@@ -135,12 +176,79 @@ pub fn compress_with(ws: &Image, p: &Params, kept: Option<(&[f32], f32)>) -> Ima
         let gain = delta.exp2();
         *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
     });
-    if let Some(b) = own {
-        buf::give(b);
+}
+
+/// What [`compress`] needs from the whole frame (its brightest log luminance and channel
+/// values, and the reduced log luminance the base is filtered on), gathered from bands of
+/// rows given top to bottom.
+pub struct Gather {
+    down: Resizer,
+    tmp: Vec<f32>,
+    max_log: f32,
+    top: [f32; 3],
+}
+
+impl Gather {
+    pub fn new(w: usize, h: usize) -> Self {
+        let (sw, sh) = work_size(w, h);
+        Self {
+            down: Resizer::new(Filter::Bilinear, w, h, 1, sw, sh, None),
+            tmp: Vec::with_capacity(sw * h),
+            max_log: f32::NEG_INFINITY,
+            top: [f32::NEG_INFINITY; 3],
+        }
     }
-    buf::give(log_y);
-    buf::give(y);
-    out
+
+    pub fn add(&mut self, rows: &[f32]) {
+        let (y, log_y) = luminance(rows);
+        self.max_log = log_y.iter().fold(self.max_log, |m, &v| m.max(v));
+        let t = channel_max(rows);
+        self.top = [0, 1, 2].map(|c| self.top[c].max(t[c]));
+        let part = self.down.horizontal(&log_y);
+        self.tmp.extend_from_slice(&part);
+        buf::give(part);
+        buf::give(log_y);
+        buf::give(y);
+    }
+
+    pub fn finish(self, p: &Params) -> Banded {
+        let (sw, sh) = (self.down.out_w, self.down.out_h);
+        let skip = self.max_log <= p.highlight_compress_ev;
+        let small = self.down.vertical(&self.tmp, 0, 0, sh);
+        let edge = p.highlight_compress_edge;
+        let ab = guided_coeffs(&small, sw, sh, p.highlight_compress_radius, edge * edge);
+        Banded {
+            skip,
+            top: self.top,
+            ab,
+            up: Resizer::new(Filter::Bilinear, sw, sh, 2, self.down.w, self.down.h, None),
+        }
+    }
+}
+
+/// [`compress`] of a frame a band of rows at a time, from what [`Gather`] collected.
+pub struct Banded {
+    skip: bool,
+    top: [f32; 3],
+    ab: Vec<f32>,
+    up: Resizer,
+}
+
+impl Banded {
+    /// Compresses `rows`, whole rows of the frame from row `y0` on.
+    pub fn compress(&self, rows: &mut [f32], y0: usize, p: &Params) {
+        if self.skip {
+            return;
+        }
+        let y1 = y0 + rows.len() / (3 * self.up.out_w);
+        let (y, log_y) = luminance(rows);
+        let ab = self.up.rows(&self.ab, y0, y1);
+        let base = apply_coeffs(&ab, &log_y);
+        squeeze(rows, &y, &log_y, &base, 0.0, self.top, p);
+        for v in [ab, base, log_y, y] {
+            buf::give(v);
+        }
+    }
 }
 
 #[cfg(test)]

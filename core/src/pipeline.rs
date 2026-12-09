@@ -7,16 +7,23 @@ use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
-use crate::resample::{Filter, resize_ch_mapped};
+use crate::resample::{Filter, gaussian_blur, resize_ch_mapped};
 use crate::{finish, grain, halation, highlights, lights, streaks, vibrance};
 
 fn clip(img: &mut Image) {
-    img.data.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+    clip_px(&mut img.data);
+}
+
+fn clip_px(px: &mut [f32]) {
+    for_chunks(px, 1 << 16, |_, c| {
+        c.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0))
+    });
 }
 
 /// Renders `ws`; `timings` receives (stage, elapsed) in order.
 /// Renders a scene-linear frame. The grain pattern comes from `seed`, or from the image itself
-/// when there is none.
+/// when there is none. Each stage works over the previous one's frame, so at most two frames
+/// are held at once.
 pub fn render_timed(
     ws: &Image,
     p: &Params,
@@ -29,38 +36,42 @@ pub fn render_timed(
         timings.push((name, t.elapsed()));
         t = Instant::now();
     };
-    let ws = if streaks::active(p) {
-        let f = streaks::field(ws, p, 1.0);
-        let mut out = halation::apply(ws, p);
-        streaks::add(&mut out, &f, p);
+    let streak = streaks::active(p).then(|| streaks::field(ws, p, 1.0));
+    let mut ws = halation::apply(ws, p);
+    if let Some(f) = streak {
+        streaks::add(&mut ws, &f, p);
         crate::buf::give(f);
-        out
-    } else {
-        halation::apply(ws, p)
-    };
+    }
     lap("halation", timings);
-    let ws = highlights::compress(&ws, p);
+    highlights::compress_in_place(&mut ws, p, None);
     lap("highlights", timings);
-    let ws = if vibrance::active(p) {
-        vibrance::apply(&ws, p)
-    } else {
-        ws
-    };
+    if vibrance::active(p) {
+        let out = vibrance::apply(&ws, p);
+        ws = out;
+    }
     lap("vibrance", timings);
     let mut out = lut.apply(&ws);
     clip(&mut out);
     lap("table", timings);
-    let mut out = lights::restore(&out, &ws, p, lut);
+    lights::restore_in_place(&mut out, &ws, p, lut);
     clip(&mut out);
+    drop(ws);
     lap("lights", timings);
-    let out = finish::apply(&out, p);
-    lap("finish", timings);
-    let out = match seed {
-        Some(s) if p.grain_amount > 0.0 => {
-            grain::add(&out, &grain::fields(s, out.width, out.height, p), p)
+    if finish::active(p) {
+        let blur = finish::soften_blur(&out, p);
+        finish::apply_in_place(&mut out.data, blur.as_deref(), p);
+        if let Some(b) = blur {
+            crate::buf::give(b);
         }
-        _ => grain::apply(&out, p),
-    };
+    }
+    lap("finish", timings);
+    if p.grain_amount > 0.0 {
+        let f = match seed {
+            Some(s) => grain::fields(s, out.width, out.height, p),
+            None => grain::fields(grain::seed(&out), out.width, out.height, p),
+        };
+        grain::add_in_place(&mut out.data, &f, p);
+    }
     lap("grain", timings);
     out
 }
@@ -72,6 +83,179 @@ pub fn render(ws: &Image, p: &Params, lut: &Lut3D) -> Image {
 /// Renders with the grain pattern drawn from `seed` (see `dng::seed`).
 pub fn render_seeded(ws: &Image, p: &Params, lut: &Lut3D, seed: u64) -> Image {
     render_timed(ws, p, lut, Some(seed), &mut Vec::new())
+}
+
+/// [`render_seeded`] of a `w` x `h` frame a band of `band` rows at a time, for frames whose
+/// full render does not fit in memory. `source(y0, y1)` gives scene-linear rows `y0..y1` of
+/// the frame, and `sink(y0, rows)` receives the rendered rows from `y0` on, top to bottom,
+/// for the bands that reach into `want` (rows of the frame).
+///
+/// What reaches across the frame is gathered first, at the reduced size it is computed at:
+/// the halation field, the highlight base and maxima, the scene's colour for vibrance, the
+/// area hue of the lights and the grain noise. Then each band is rendered with enough rows
+/// around it for the blurs that read past it (the smoothed scene of the light colour pass and
+/// the soften blur). Rows come from `source` several times; earlier stages are recomputed for
+/// each pass rather than kept.
+#[allow(clippy::too_many_arguments)]
+pub fn render_bands(
+    w: usize,
+    h: usize,
+    source: &(dyn Fn(usize, usize) -> Vec<f32> + Sync),
+    p: &Params,
+    lut: &Lut3D,
+    seed: u64,
+    band: usize,
+    want: std::ops::Range<usize>,
+    sink: &mut dyn FnMut(usize, &[f32]),
+) {
+    let long = w.max(h);
+    let band = band.max(1);
+    let bands = |step: usize| (0..h).step_by(step).map(move |y0| (y0, (y0 + step).min(h)));
+    let halo = (p.halation_amount > 0.0).then(|| {
+        let f = halation::reduction(w, h, p.halation_radius);
+        let mut reduced = Vec::with_capacity(w.div_ceil(f) * h.div_ceil(f) * 3);
+        for (y0, y1) in bands(band.div_ceil(f) * f) {
+            let rows = source(y0, y1);
+            let r = halation::reduce_rows(&rows, w, f);
+            reduced.extend_from_slice(&r);
+            crate::buf::give(r);
+            crate::buf::give(rows);
+        }
+        halation::Field::new(reduced, w, h, p.halation_radius)
+    });
+    let early = |y0: usize, y1: usize| {
+        let mut rows = source(y0, y1);
+        let streak = streaks::active(p).then(|| streaks::field_rows(&rows, w, long, p, 1.0));
+        if let Some(f) = &halo {
+            let fr = f.rows(y0, y1);
+            halation::combine_in_place(&mut rows, &fr, p, 1.0);
+            crate::buf::give(fr);
+        }
+        if let Some(s) = streak {
+            streaks::add_rows(&mut rows, &s, p);
+            crate::buf::give(s);
+        }
+        rows
+    };
+    let base = (p.highlight_compress > 0.0).then(|| {
+        let mut g = highlights::Gather::new(w, h);
+        for (y0, y1) in bands(band) {
+            let rows = early(y0, y1);
+            g.add(&rows);
+            crate::buf::give(rows);
+        }
+        g.finish(p)
+    });
+    let compressed = |y0: usize, y1: usize| {
+        let mut rows = early(y0, y1);
+        if let Some(b) = &base {
+            b.compress(&mut rows, y0, p);
+        }
+        rows
+    };
+    let cast = vibrance::active(p).then(|| {
+        let mut samples: [Vec<f32>; 3] = Default::default();
+        if p.chroma_vibrance_cast > 0.0 {
+            let step = vibrance::cast_step(w, h);
+            for y in (0..h).step_by(step) {
+                let row = compressed(y, y + 1);
+                vibrance::collect(&row, step, &mut samples);
+                crate::buf::give(row);
+            }
+        }
+        vibrance::cast(samples, p)
+    });
+    let scene = |y0: usize, y1: usize| {
+        let mut rows = compressed(y0, y1);
+        if let Some(c) = cast {
+            vibrance::apply_in_place(&mut rows, c, p);
+        }
+        rows
+    };
+    let lit = lights::active(p);
+    let lm = if lit { lights::margin(long) } else { 0 };
+    let area = (lit && p.light_hue_area > 0.0).then(|| {
+        let mut g = lights::AreaGather::new(w, h);
+        for (y0, y1) in bands(band) {
+            let (lo, hi) = (y0.saturating_sub(lm), (y1 + lm).min(h));
+            let rows = scene(lo, hi);
+            let (src, wt) = lights::analyse_rows(&rows, w, long, y0 - lo..y1 - lo);
+            g.add(&src, &wt);
+            for v in [rows, src, wt] {
+                crate::buf::give(v);
+            }
+        }
+        g.finish()
+    });
+    let grain = (p.grain_amount > 0.0).then(|| grain::Banded::new(seed, w, h, p));
+    let soften = finish::soften_sigma(p, long).filter(|_| finish::active(p));
+    let sm = if soften.is_some() {
+        finish::soften_margin(p, long)
+    } else {
+        0
+    };
+    let row = w * 3;
+    for (y0, y1) in bands(band).filter(|&(y0, y1)| y1 > want.start && y0 < want.end) {
+        // rows the soften blur reads, then rows the light colour pass reads for those
+        let (lo, hi) = (y0.saturating_sub(sm), (y1 + sm).min(h));
+        let (elo, ehi) = (lo.saturating_sub(lm), (hi + lm).min(h));
+        let ws = scene(elo, ehi);
+        let mid = &ws[(lo - elo) * row..(hi - elo) * row];
+        let mut out = lut.apply_rows(mid, w);
+        clip_px(&mut out);
+        if lit {
+            let (src, wt) = lights::analyse_rows(&ws, w, long, lo - elo..hi - elo);
+            let hue = area.as_ref().map(|a| a.rows(lo, hi));
+            lights::restore_rows(&mut out, mid, &src, &wt, hue.as_deref(), p, lut);
+            clip_px(&mut out);
+            for v in [src, wt].into_iter().chain(hue) {
+                crate::buf::give(v);
+            }
+        }
+        crate::buf::give(ws);
+        let blur = soften.map(|s| gaussian_blur(&out, w, 3, s));
+        let core = &mut out[(y0 - lo) * row..(y1 - lo) * row];
+        let core_blur = blur
+            .as_deref()
+            .map(|b| &b[(y0 - lo) * row..(y1 - lo) * row]);
+        finish::apply_in_place(core, core_blur, p);
+        if let Some(b) = blur {
+            crate::buf::give(b);
+        }
+        if let Some(g) = &grain {
+            let f = g.fields(y0, y1);
+            grain::add_in_place(core, &f, p);
+        }
+        sink(y0, core);
+        crate::buf::give(out);
+    }
+}
+
+/// Rows above and below each band that [`render_bands`] renders with it, for a `w` x `h` frame.
+pub fn band_margin(w: usize, h: usize, p: &Params) -> usize {
+    let long = w.max(h);
+    let lights = if lights::active(p) {
+        lights::margin(long)
+    } else {
+        0
+    };
+    let soften = if finish::active(p) {
+        finish::soften_margin(p, long)
+    } else {
+        0
+    };
+    lights + soften
+}
+
+/// Peak memory of [`render_bands`] per pixel of a band and its margins (measured 81 to 110
+/// bytes, the reused buffers kept by `buf` included).
+pub const BAND_BYTES_PER_PIXEL: usize = 110;
+
+/// The band height for [`render_bands`] of a `w` x `h` frame that peaks near `budget` bytes,
+/// and at least 16 rows.
+pub fn band_rows(w: usize, h: usize, p: &Params, budget: usize) -> usize {
+    let read = budget / (BAND_BYTES_PER_PIXEL * w.max(1));
+    read.saturating_sub(2 * band_margin(w, h, p)).max(16)
 }
 
 /// Size of a `width` x `height` frame after [`downscale`] to `long_side`.
@@ -138,8 +322,20 @@ const STEP_INPUTS: [&[usize]; 9] = [&[], &[0], &[1], &[2], &[2, 3], &[4], &[4, 5
 fn step_key(p: &Params, step: usize) -> Vec<f32> {
     let on = |b: bool| if b { 1.0 } else { 0.0 };
     match step {
-        0 => vec![on(p.halation_amount > 0.0), p.halation_radius, on(streaks::active(p)), p.streak_length, p.streak_threshold_ev],
-        1 => vec![p.halation_amount, p.halation_tint, p.streak_amount, p.streak_hue, p.streak_color],
+        0 => vec![
+            on(p.halation_amount > 0.0),
+            p.halation_radius,
+            on(streaks::active(p)),
+            p.streak_length,
+            p.streak_threshold_ev,
+        ],
+        1 => vec![
+            p.halation_amount,
+            p.halation_tint,
+            p.streak_amount,
+            p.streak_hue,
+            p.streak_color,
+        ],
         2 => vec![
             p.highlight_compress,
             p.highlight_compress_ev,
@@ -323,7 +519,8 @@ impl Preview {
                     if let Some(f) = self.streak_field.take() {
                         crate::buf::give(f);
                     }
-                    self.streak_field = streaks::active(p).then(|| streaks::field(&self.ws, p, self.exposure));
+                    self.streak_field =
+                        streaks::active(p).then(|| streaks::field(&self.ws, p, self.exposure));
                 }
                 1 => {
                     let g = self.exposure;
@@ -549,6 +746,85 @@ mod tests {
         let (out, first) = pv.render(&p);
         assert_eq!(first, 1);
         assert_eq!(*out, render(&img, &p, &lut));
+    }
+
+    /// Bands put together must give the whole-frame render, with every stage that reaches
+    /// across the frame switched on and bands that cut through its reductions and blurs.
+    #[test]
+    fn bands_give_the_whole_frame_render() {
+        let (w, h) = (1100, 700);
+        let data: Vec<f32> = (0..w * h * 3)
+            .map(|i| {
+                let (px, c) = (i / 3, i % 3);
+                let (x, y) = ((px % w) as f32, (px / w) as f32);
+                let wave = 0.5 + 0.5 * (x * 0.013 + y * 0.021 + c as f32).sin();
+                let spot = if (x - 700.0).hypot(y - 300.0) < 25.0 {
+                    40.0
+                } else {
+                    0.0
+                };
+                0.02 + 1.5 * wave * wave
+                    + spot * [1.0, 0.3, 0.1][c]
+                    + ((i * 7919) % 97) as f32 / 400.0
+            })
+            .collect();
+        let img = Image::from_vec(w, h, data);
+        let table: Vec<f32> = (0..27)
+            .flat_map(|i| [i as f32 / 26.0, 0.5, 1.0 - i as f32 / 26.0])
+            .collect();
+        let lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        let p = Params {
+            halation_amount: 0.15,
+            halation_radius: 0.02,
+            streak_amount: 0.3,
+            highlight_compress: 1.0,
+            highlight_headroom_ev: 0.5,
+            highlight_detail: 2.0,
+            chroma_vibrance: 0.5,
+            chroma_vibrance_cast: 1.0,
+            light_hue_keep: 1.0,
+            light_chroma: 1.3,
+            light_hue_area: 0.5,
+            light_lift: 0.5,
+            light_red_hue: -6.0,
+            finish_saturation: 0.74,
+            finish_mid_darken: 0.16,
+            finish_soften: 0.3,
+            finish_soften_radius: 20.0,
+            grain_amount: 0.015,
+            grain_size: 8.0,
+            grain_colour: 0.5,
+            ..Params::default()
+        };
+        let seed = 99;
+        let want = render_seeded(&img, &p, &lut, seed);
+        let source = |y0: usize, y1: usize| crate::buf::copy(&img.data[y0 * w * 3..y1 * w * 3]);
+        for band in [37, 256, h] {
+            let mut got = vec![f32::NAN; w * h * 3];
+            let mut next = 0;
+            render_bands(
+                w,
+                h,
+                &source,
+                &p,
+                &lut,
+                seed,
+                band,
+                0..h,
+                &mut |y0, rows| {
+                    assert_eq!(y0, next);
+                    got[y0 * w * 3..][..rows.len()].copy_from_slice(rows);
+                    next = y0 + rows.len() / (w * 3);
+                },
+            );
+            assert_eq!(next, h);
+            let worst = got
+                .iter()
+                .zip(&want.data)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert_eq!(worst, 0.0, "band {band}");
+        }
     }
 
     #[test]

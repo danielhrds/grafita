@@ -7,7 +7,7 @@
 use crate::image::Image;
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
-use crate::resample::{Filter, resize_with};
+use crate::resample::{Filter, Resizer, resize_with};
 
 const REFERENCE_SIDE: f64 = 4000.0;
 const COARSE_SHARE: f32 = 0.3;
@@ -85,9 +85,15 @@ pub fn seed(img: &Image) -> u64 {
 /// Standard normal noise (h, w); rows get their own streams, so the result does not depend on
 /// how the work is split between threads.
 fn noise(seed: u64, w: usize, h: usize) -> Vec<f32> {
-    let mut out = crate::buf::take(w * h);
+    noise_rows(seed, w, 0, h)
+}
+
+/// Rows `y0..y1` of [`noise`].
+fn noise_rows(seed: u64, w: usize, y0: usize, y1: usize) -> Vec<f32> {
+    let mut out = crate::buf::take(w * (y1 - y0));
     for_chunks(&mut out, w, |start, row| {
-        let mut rng = Rng::new(seed ^ ((start / w) as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
+        let y = y0 + start / w;
+        let mut rng = Rng::new(seed ^ (y as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
         for pair in row.chunks_mut(2) {
             let (a, b) = rng.normal_pair();
             pair[0] = a;
@@ -99,39 +105,92 @@ fn noise(seed: u64, w: usize, h: usize) -> Vec<f32> {
     out
 }
 
+/// Noise of one grain size over a `w` x `h` frame: drawn at full size, or at the grain's size
+/// and scaled up with a bicubic filter.
+enum Layer {
+    Full { seed: u64 },
+    Scaled { small: Vec<f32>, up: Resizer },
+}
+
+impl Layer {
+    fn rows(&self, w: usize, y0: usize, y1: usize) -> Vec<f32> {
+        match self {
+            Layer::Full { seed } => noise_rows(*seed, w, y0, y1),
+            Layer::Scaled { small, up } => up.rows(small, y0, y1),
+        }
+    }
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        if let Layer::Scaled { small, .. } = self {
+            crate::buf::give(std::mem::take(small));
+        }
+    }
+}
+
 /// Noise of the given grain size (pixels) at (h, w), and the factor that brings it to unit
 /// standard deviation (measured on a sparse sample, as the reference does).
-fn layer(seed: u64, w: usize, h: usize, scale: f64) -> (Vec<f32>, f32) {
+fn layer(seed: u64, w: usize, h: usize, scale: f64) -> (Layer, f32) {
     if scale <= 1.0 {
-        return (noise(seed, w, h), 1.0);
+        return (Layer::Full { seed }, 1.0);
     }
     let sh = ((h as f64 / scale).round_ties_even() as usize).max(2);
     let sw = ((w as f64 / scale).round_ties_even() as usize).max(2);
-    let big = resize_with(Filter::Bicubic, &noise(seed, sw, sh), sw, sh, w, h, None);
-    let step = ((big.len() as f64 / 250_000.0).sqrt() as usize).max(1);
+    let small = noise(seed, sw, sh);
+    let up = Resizer::new(Filter::Bicubic, sw, sh, 1, w, h, None);
+    // the sample is read straight from the small noise, so the full-size noise is never needed
+    let step = (((w * h) as f64 / 250_000.0).sqrt() as usize).max(1);
+    let rows: Vec<usize> = (0..h).step_by(step).collect();
+    let mut values = vec![Vec::new(); rows.len()];
+    for_chunks(&mut values, 1, |k, v| {
+        v[0] = (0..w)
+            .step_by(step)
+            .map(|x| up.sample(&small, x, rows[k], 0))
+            .collect();
+    });
     let (mut n, mut s, mut s2) = (0usize, 0f64, 0f64);
-    for y in (0..h).step_by(step) {
-        for x in (0..w).step_by(step) {
-            let v = big[y * w + x] as f64;
-            n += 1;
-            s += v;
-            s2 += v * v;
-        }
+    for v in values.iter().flatten() {
+        let v = *v as f64;
+        n += 1;
+        s += v;
+        s2 += v * v;
     }
     let mean = s / n as f64;
     let std = (s2 / n as f64 - mean * mean).max(0.0).sqrt().max(1e-6);
-    (big, (1.0 / std) as f32)
+    (Layer::Scaled { small, up }, (1.0 / std) as f32)
+}
+
+/// A fine and a coarse layer, mixed at unit standard deviation.
+struct Mix {
+    fine: Layer,
+    coarse: Layer,
+    a: f32,
+    b: f32,
+}
+
+impl Mix {
+    fn new(seed: u64, w: usize, h: usize, scale: f64) -> Self {
+        let mut s = seed;
+        let (fine, kf) = layer(splitmix(&mut s), w, h, scale);
+        let (coarse, kc) = layer(splitmix(&mut s), w, h, 2.0 * scale);
+        let (a, b) = ((1.0 - COARSE_SHARE).sqrt() * kf, COARSE_SHARE.sqrt() * kc);
+        Self { fine, coarse, a, b }
+    }
+
+    fn rows(&self, w: usize, y0: usize, y1: usize) -> Vec<f32> {
+        let fine = self.fine.rows(w, y0, y1);
+        let coarse = self.coarse.rows(w, y0, y1);
+        let (a, b) = (self.a, self.b);
+        let out = map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]]);
+        crate::buf::give(fine);
+        crate::buf::give(coarse);
+        out
+    }
 }
 
 pub fn field(seed: u64, w: usize, h: usize, scale: f64) -> Vec<f32> {
-    let mut s = seed;
-    let (fine, kf) = layer(splitmix(&mut s), w, h, scale);
-    let (coarse, kc) = layer(splitmix(&mut s), w, h, 2.0 * scale);
-    let (a, b) = ((1.0 - COARSE_SHARE).sqrt() * kf, COARSE_SHARE.sqrt() * kc);
-    let out = map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]]);
-    crate::buf::give(fine);
-    crate::buf::give(coarse);
-    out
+    Mix::new(seed, w, h, scale).rows(w, 0, h)
 }
 
 fn std_dev(v: &[f32]) -> f64 {
@@ -188,17 +247,38 @@ impl Drop for Fields {
 
 /// Fields of a `w` x `h` frame for `grain_size` and `grain_colour`, drawn from `seed`.
 pub fn fields(seed: u64, w: usize, h: usize, p: &Params) -> Fields {
-    let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
-    let mut s = seed;
-    let mono = field(splitmix(&mut s), w, h, scale);
-    let colour = if p.grain_colour > 0.0 {
-        (0..3)
-            .map(|_| field(splitmix(&mut s), w, h, scale))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Fields { mono, colour }
+    Banded::new(seed, w, h, p).fields(0, h)
+}
+
+/// The [`fields`] of a frame, made a band of rows at a time.
+pub struct Banded {
+    w: usize,
+    mono: Mix,
+    colour: Vec<Mix>,
+}
+
+impl Banded {
+    pub fn new(seed: u64, w: usize, h: usize, p: &Params) -> Self {
+        let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
+        let mut s = seed;
+        let mono = Mix::new(splitmix(&mut s), w, h, scale);
+        let colour = if p.grain_colour > 0.0 {
+            (0..3)
+                .map(|_| Mix::new(splitmix(&mut s), w, h, scale))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { w, mono, colour }
+    }
+
+    /// The fields of rows `y0..y1`.
+    pub fn fields(&self, y0: usize, y1: usize) -> Fields {
+        Fields {
+            mono: self.mono.rows(self.w, y0, y1),
+            colour: self.colour.iter().map(|m| m.rows(self.w, y0, y1)).collect(),
+        }
+    }
 }
 
 pub fn apply(img: &Image, p: &Params) -> Image {
@@ -210,8 +290,15 @@ pub fn apply(img: &Image, p: &Params) -> Image {
 
 /// Adds grain from `f` with the strength and tone response in `p`.
 pub fn add(img: &Image, f: &Fields, p: &Params) -> Image {
+    let mut out = img.clone();
+    add_in_place(&mut out.data, f, p);
+    out
+}
+
+/// [`add`] on any run of pixels, with the fields of the same pixels.
+pub fn add_in_place(px: &mut [f32], f: &Fields, p: &Params) {
     if p.grain_amount <= 0.0 {
-        return img.clone();
+        return;
     }
     let table: Vec<f32> = (0..LEVELS)
         .map(|i| {
@@ -223,8 +310,7 @@ pub fn add(img: &Image, f: &Fields, p: &Params) -> Image {
             p.grain_amount * r as f32
         })
         .collect();
-    let mut out = img.clone();
-    update_px::<3, _>(&mut out.data, |i, px| {
+    update_px::<3, _>(px, |i, px| {
         let level = (px[0] * LUMA[0] + px[1] * LUMA[1] + px[2] * LUMA[2]).clamp(0.0, 1.0);
         let k = table[(level * (LEVELS - 1) as f32) as usize];
         let g = f.mono[i] * k;
@@ -233,7 +319,6 @@ pub fn add(img: &Image, f: &Fields, p: &Params) -> Image {
             *v = (*v + g + extra).clamp(0.0, 1.0);
         }
     });
-    out
 }
 
 #[cfg(test)]
