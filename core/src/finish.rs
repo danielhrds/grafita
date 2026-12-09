@@ -130,20 +130,22 @@ pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
     if !active(p) {
         return;
     }
-    if let Some(blur) = blur {
-        let s = p.finish_soften;
-        update_px::<3, _>(px, |i, px| {
+    let s = p.finish_soften;
+    // the soften mix of pixel i, done in the same pass as what follows
+    let soften = |i: usize, px: &mut [f32; 3]| {
+        if let Some(blur) = blur {
             for c in 0..3 {
                 px[c] += s * (blur[i * 3 + c] - px[c]);
             }
-        });
-    }
+        }
+    };
     if tone_active(p) {
         let (hs, hc) = (p.finish_hue as f64).to_radians().sin_cos();
         let (hs, hc) = (hs as f32, hc as f32);
         let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
         let mid = (p.finish_mid_darken > 0.0).then(|| &*MID_SHAPE);
-        update_px::<3, _>(px, |_, px| {
+        update_px::<3, _>(px, |i, px| {
+            soften(i, px);
             let mut lab = linear_to_oklab(px.map(eotf));
             let l = lab[0];
             if p.finish_saturation != 1.0 {
@@ -184,7 +186,10 @@ pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
             *px = oklab_to_linear(lab).map(oetf);
         });
     } else {
-        px.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        update_px::<3, _>(px, |i, px| {
+            soften(i, px);
+            *px = px.map(|v| v.clamp(0.0, 1.0));
+        });
     }
 }
 
