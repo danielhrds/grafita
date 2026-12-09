@@ -766,11 +766,16 @@ impl Levels {
         }
     }
 
-    /// The linear value of sample `v`, channel `c` of the pixel at (`x`, `y`).
+    /// The linear values of the samples `v` of the pixel at (`x`, `y`).
     #[inline(always)]
-    pub fn value(&self, v: u16, x: usize, y: usize, c: usize) -> f32 {
-        let b = self.black[((y % self.br) * self.bc + x % self.bc) * 3 + c];
-        (v as f32 - b) / self.scale[c]
+    pub fn pixel(&self, v: &[u16], x: usize, y: usize) -> [f32; 3] {
+        let i = if self.br == 1 && self.bc == 1 {
+            0
+        } else {
+            ((y % self.br) * self.bc + x % self.bc) * 3
+        };
+        let b = &self.black[i..i + 3];
+        [0, 1, 2].map(|c| (v[c] as f32 - b[c]) / self.scale[c])
     }
 }
 
@@ -788,8 +793,18 @@ impl Raw {
             };
             *s = (md.white[c] - mean) as f32;
         }
+        let black: Vec<f32> = md.black.iter().map(|&v| v as f32).collect();
+        // a pattern of one level per channel reads as a single position
+        if black.chunks(3).all(|b| b == &black[..3]) {
+            return Levels {
+                black: black[..3].to_vec(),
+                br: 1,
+                bc: 1,
+                scale,
+            };
+        }
         Levels {
-            black: md.black.iter().map(|&v| v as f32).collect(),
+            black,
             br,
             bc,
             scale,

@@ -831,8 +831,7 @@ impl Linear {
             Linear::Raw(r) => {
                 let (levels, w, data) = (r.levels(), r.width, &r.data);
                 oriented_rows_with(w, r.height, m, orientation, y0, y1, |sx, sy| {
-                    let k = (sy * w + sx) * 3;
-                    [0, 1, 2].map(|c| levels.value(data[k + c], sx, sy, c))
+                    levels.pixel(&data[(sy * w + sx) * 3..][..3], sx, sy)
                 })
             }
         }
