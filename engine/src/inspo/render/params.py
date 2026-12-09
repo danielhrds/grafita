@@ -191,6 +191,13 @@ SPECS: dict[str, Spec] = {
         "chroma: how much saturated colours are spared the shadow/highlight tints "
         "(1 = a fully saturated light gets none)",
     ),
+    "film_format": Spec(
+        36.0,
+        18.0,
+        90.0,
+        "negative format: its long side in mm (24 half frame, 36 35 mm, 56 645, 70 6x7, 84 6x9); "
+        "grain, halation and coupler diffusion shrink on the frame by 36 / this",
+    ),
     "couplers_amount": Spec(
         0.0,
         0.0,
@@ -326,6 +333,14 @@ SPECS: dict[str, Spec] = {
     "agx_shoulder_power": Spec(1.5, 0.5, 4.0, "agx: shoulder sharpness"),
 }
 
+def format_scale(params) -> float:
+    """How much the film's own sizes (grain, halation, coupler diffusion, fixed in micrometres on
+    the emulsion) shrink on the frame for a negative of long side `film_format` mm, against 35 mm
+    film's 36 mm. Grain strength falls by the same factor: a pixel covers more emulsion on a
+    larger negative and averages more grains (Selwyn's law)."""
+    return 36.0 / max(params.film_format, 1.0)
+
+
 HUES = ("red", "yellow", "green", "cyan", "blue", "magenta")
 DISPLAY_TRANSFORMS = ("reference", "chroma", "agx", "aces2", "lut")
 
@@ -395,6 +410,7 @@ class RenderParams:
     highlight_tint_a: float = SPECS["highlight_tint_a"].default
     highlight_tint_b: float = SPECS["highlight_tint_b"].default
     split_tone_protect: float = SPECS["split_tone_protect"].default
+    film_format: float = SPECS["film_format"].default
     couplers_amount: float = SPECS["couplers_amount"].default
     couplers_radius: float = SPECS["couplers_radius"].default
     halation_amount: float = SPECS["halation_amount"].default

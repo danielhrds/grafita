@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -64,3 +66,10 @@ def test_the_shift_solves_for_the_tables_own_inhibition(film):
     want = c - spread(c, p.couplers_radius * 200, cp.tail_ratio, cp.tail_w)
     got = (l1 - l0) - (_inhibitor(cp, l1) - c)
     np.testing.assert_allclose(got, want, atol=2e-4)
+
+
+def test_a_larger_negative_narrows_the_spread(film):
+    ws = np.random.default_rng(3).uniform(0.01, 2.0, (40, 64, 3)).astype(np.float32)
+    large = apply_couplers(ws, on(film, film_format=72.0))
+    halved = apply_couplers(ws, replace(on(film), couplers_radius=0.001))
+    np.testing.assert_array_equal(large, halved)

@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 from .glow import gaussian_blur
+from .params import format_scale
 
 # 2D exponential exp(-r/l) as two Gaussians: (weight, sigma / l)
 _EXP_AS_GAUSSIANS = ((0.6235, 0.9401), (0.3765, 2.5177))
@@ -157,7 +158,7 @@ def apply_couplers(ws: np.ndarray, params) -> np.ndarray:
     if amount <= 0.0 or not params.couplers_file:
         return ws
     cp = load_couplers(params.couplers_file)
-    sigma = params.couplers_radius * max(ws.shape[:2])
+    sigma = params.couplers_radius * format_scale(params) * max(ws.shape[:2])
     layer = np.maximum(ws.astype(np.float64) @ cp.A.T, 1e-10)
     log_e = np.log10(layer)
     c = _inhibitor(cp, log_e)

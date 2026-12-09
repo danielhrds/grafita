@@ -119,7 +119,7 @@ pub fn apply(ws: &Image, p: &Params) -> Image {
     if p.halation_amount <= 0.0 {
         return ws.clone();
     }
-    let f = field(ws, p.halation_radius);
+    let f = field(ws, p.halation_width());
     let out = combine(ws, &f, p);
     buf::give(f);
     out

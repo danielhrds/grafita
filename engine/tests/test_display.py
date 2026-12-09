@@ -287,3 +287,12 @@ def test_split_tone_spares_saturated_lights():
     spared, _ = _run("chroma", red, **warm)
     tinted, _ = _run("chroma", red, split_tone_protect=0.0, **warm)
     assert np.abs(spared - plain).max() < np.abs(tinted - plain).max()
+
+
+def test_a_larger_negative_halves_halation_and_grain():
+    ws = np.random.default_rng(5).uniform(0.01, 8.0, (40, 64, 3)).astype(np.float32)
+    p = RenderParams(halation_amount=0.3, halation_radius=0.008, grain_amount=0.03, grain_size=3.0)
+    large = display_transform(ws, replace(p, film_format=72.0))[0]
+    halved = replace(p, halation_radius=0.004, grain_amount=0.015, grain_size=1.5)
+    np.testing.assert_array_equal(large, display_transform(ws, halved)[0])
+    assert not np.array_equal(large, display_transform(ws, p)[0])

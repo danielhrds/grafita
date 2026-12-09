@@ -8,6 +8,7 @@ use std::io;
 pub enum Stage {
     Light,
     WhiteBalance,
+    Format,
     Halation,
     Highlights,
     Couplers,
@@ -21,6 +22,7 @@ impl Stage {
         match self {
             Stage::Light => "light",
             Stage::WhiteBalance => "white_balance",
+            Stage::Format => "format",
             Stage::Halation => "halation",
             Stage::Highlights => "highlights",
             Stage::Couplers => "couplers",
@@ -82,7 +84,8 @@ macro_rules! params {
 }
 
 // Units: ev (stops), x (factor), s (seconds), k (kelvin; 0 = off), duv, deg (degrees),
-// side (fraction of the long side), px4k (pixels on a 4000 px long side), "" (plain number).
+// side (fraction of the long side), px4k (pixels on a 4000 px long side), mm (millimetres),
+// "" (plain number).
 params! {
     exposure_ev: 0.0, -3.0, 3.0, "ev", Light;
     auto_exposure: 1.0, 0.0, 1.0, "", Light;
@@ -98,6 +101,7 @@ params! {
     wb_tint: 0.0, -1.0, 1.0, "", WhiteBalance;
     wb_fixed_kelvin: 0.0, 0.0, 10000.0, "k", WhiteBalance;
     wb_fixed_duv: 0.0, -0.02, 0.02, "duv", WhiteBalance;
+    film_format: 36.0, 18.0, 90.0, "mm", Format;
     halation_amount: 0.0, 0.0, 0.5, "", Halation;
     halation_radius: 0.0019, 0.0005, 0.006, "side", Halation;
     halation_tint: 0.3, 0.0, 1.0, "", Halation;
@@ -164,6 +168,35 @@ pub fn specs_text() -> String {
 }
 
 impl Params {
+    /// How much the film's own sizes (grain, halation, coupler diffusion, fixed in micrometres
+    /// on the emulsion) shrink on the frame for a negative whose long side is `film_format` mm,
+    /// against 35 mm film's 36 mm.
+    pub fn format_scale(&self) -> f32 {
+        36.0 / self.film_format.max(1.0)
+    }
+
+    /// `halation_radius` on this negative.
+    pub fn halation_width(&self) -> f32 {
+        self.halation_radius * self.format_scale()
+    }
+
+    /// `couplers_radius` on this negative.
+    pub fn couplers_width(&self) -> f32 {
+        self.couplers_radius * self.format_scale()
+    }
+
+    /// `grain_size` on this negative.
+    pub fn grain_px4k(&self) -> f32 {
+        self.grain_size * self.format_scale()
+    }
+
+    /// `grain_amount` on this negative. A pixel covers more emulsion on a larger negative and
+    /// averages more grains: the granularity of a fixed share of the frame falls with the
+    /// negative's side (Selwyn's law).
+    pub fn grain_strength(&self) -> f32 {
+        self.grain_amount * self.format_scale()
+    }
+
     /// Sets one parameter by name; unknown names are an error.
     pub fn set(&mut self, key: &str, v: f32) -> io::Result<()> {
         *self.slot(key).ok_or_else(|| {

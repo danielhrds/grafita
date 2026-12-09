@@ -234,7 +234,7 @@ pub fn active<'a>(p: &Params, film: Option<&'a Couplers>) -> Option<&'a Couplers
 
 /// Gaussian sigma in pixels for a frame of long side `long`.
 pub fn sigma_px(p: &Params, long: usize) -> f64 {
-    p.couplers_radius as f64 * long as f64
+    p.couplers_width() as f64 * long as f64
 }
 
 /// Rows above and below a band that its Gaussian reads.

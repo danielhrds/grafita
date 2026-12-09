@@ -259,7 +259,7 @@ pub struct Banded {
 
 impl Banded {
     pub fn new(seed: u64, w: usize, h: usize, p: &Params) -> Self {
-        let scale = p.grain_size as f64 * w.max(h) as f64 / REFERENCE_SIDE;
+        let scale = p.grain_px4k() as f64 * w.max(h) as f64 / REFERENCE_SIDE;
         let mut s = seed;
         let mono = Mix::new(splitmix(&mut s), w, h, scale);
         let colour = if p.grain_colour > 0.0 {
@@ -307,7 +307,7 @@ pub fn add_in_place(px: &mut [f32], f: &Fields, p: &Params) {
                 p.grain_shadows as f64,
                 p.grain_highlights as f64,
             );
-            p.grain_amount * r as f32
+            p.grain_strength() * r as f32
         })
         .collect();
     update_px::<3, _>(px, |i, px| {

@@ -17,6 +17,8 @@ import hashlib
 import numpy as np
 from PIL import Image
 
+from .params import format_scale
+
 REFERENCE_SIDE = 4000.0
 _COARSE_SHARE = 0.3
 _LEVELS = 1024
@@ -59,11 +61,11 @@ def grain_response(level: np.ndarray, shadows: float, highlights: float) -> np.n
 
 def add_grain(img: np.ndarray, params) -> np.ndarray:
     """`img` is display-encoded RGB in [0, 1] (H, W, 3)."""
-    amount = params.grain_amount
+    amount = params.grain_amount * format_scale(params)
     if amount <= 0.0:
         return img
     h, w = img.shape[:2]
-    scale = params.grain_size * max(h, w) / REFERENCE_SIDE
+    scale = params.grain_size * format_scale(params) * max(h, w) / REFERENCE_SIDE
     rng = np.random.default_rng(_seed(img))
     level = img @ np.array([0.2126, 0.7152, 0.0722], np.float32)
     # strength per level from a table: the smooth response is costly per pixel on 24 MP

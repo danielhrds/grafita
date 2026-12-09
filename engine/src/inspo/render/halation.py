@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image
 
 from .glow import gaussian_blur
+from .params import format_scale
 
 BOUNCES = 3
 DECAY = 0.5
@@ -62,7 +63,7 @@ def apply_halation(ws: np.ndarray, params) -> np.ndarray:
     amount = params.halation_amount
     if amount <= 0.0:
         return ws
-    radius_px = params.halation_radius * max(ws.shape[:2])
+    radius_px = params.halation_radius * format_scale(params) * max(ws.shape[:2])
     a = np.array([amount, amount * params.halation_tint, 0.0], np.float32)
     field = _spread(np.maximum(ws, 0.0), radius_px)
     return ((ws + a * field) / (1.0 + a)).astype(np.float32)

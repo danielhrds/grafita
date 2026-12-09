@@ -117,7 +117,7 @@ pub fn render_bands(
     let band = band.max(1);
     let bands = |step: usize| (0..h).step_by(step).map(move |y0| (y0, (y0 + step).min(h)));
     let halo = (p.halation_amount > 0.0).then(|| {
-        let f = halation::reduction(w, h, p.halation_radius);
+        let f = halation::reduction(w, h, p.halation_width());
         let mut reduced = Vec::with_capacity(w.div_ceil(f) * h.div_ceil(f) * 3);
         for (y0, y1) in bands(band.div_ceil(f) * f) {
             let rows = source(y0, y1);
@@ -126,7 +126,7 @@ pub fn render_bands(
             crate::buf::give(r);
             crate::buf::give(rows);
         }
-        halation::Field::new(reduced, w, h, p.halation_radius)
+        halation::Field::new(reduced, w, h, p.halation_width())
     });
     let early = |y0: usize, y1: usize| {
         let mut rows = source(y0, y1);
@@ -410,7 +410,7 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
     match step {
         0 => vec![
             on(p.halation_amount > 0.0),
-            p.halation_radius,
+            p.halation_width(),
             on(streaks::active(p)),
             p.streak_length,
             p.streak_threshold_ev,
@@ -435,7 +435,7 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
             p.chroma_vibrance,
             p.chroma_vibrance_cast,
             p.couplers_amount,
-            p.couplers_radius,
+            p.couplers_width(),
         ],
         4 => vec![
             p.light_hue_keep,
@@ -462,11 +462,11 @@ fn step_key(p: &Params, step: usize) -> Vec<f32> {
         ],
         7 => vec![
             on(p.grain_amount > 0.0),
-            p.grain_size,
+            p.grain_px4k(),
             on(p.grain_colour > 0.0),
         ],
         _ => vec![
-            p.grain_amount,
+            p.grain_strength(),
             p.grain_shadows,
             p.grain_highlights,
             p.grain_colour,
@@ -602,7 +602,7 @@ impl Preview {
                 || STEP_INPUTS[s].iter().any(|&d| ran[d]);
         }
         let first = ran.iter().position(|&r| r).unwrap_or(STEPS.len());
-        let gain = self.grain_gain(p.grain_size);
+        let gain = self.grain_gain(p.grain_px4k());
         for step in (0..STEPS.len()).filter(|&s| ran[s]) {
             match step {
                 0 => {
@@ -610,7 +610,7 @@ impl Preview {
                         crate::buf::give(f);
                     }
                     self.halation_field = (p.halation_amount > 0.0)
-                        .then(|| halation::field(&self.ws, p.halation_radius));
+                        .then(|| halation::field(&self.ws, p.halation_width()));
                     if let Some(f) = self.streak_field.take() {
                         crate::buf::give(f);
                     }
@@ -735,6 +735,47 @@ impl Preview {
 mod tests {
     use super::*;
 
+    /// A negative twice as long is 35 mm film with the film's own sizes and the grain strength
+    /// halved, exactly.
+    #[test]
+    fn a_larger_negative_scales_the_film_sizes() {
+        let (w, h) = (64, 40);
+        let data: Vec<f32> = (0..w * h * 3)
+            .map(|i| 0.02 + ((i * 7919) % 211) as f32 / 30.0)
+            .collect();
+        let ws = Image::from_vec(w, h, data);
+        let table: Vec<f32> = (0..27)
+            .flat_map(|i| [i as f32 / 26.0, 0.5, 1.0 - i as f32 / 26.0])
+            .collect();
+        let mut lut = Lut3D::new(3, -8.0, 8.0, 0.18, table);
+        lut.couplers = Some(std::sync::Arc::new(
+            couplers::Couplers::from_bytes(&couplers::tests::film_bytes()).unwrap(),
+        ));
+        let p = Params {
+            halation_amount: 0.3,
+            halation_radius: 0.02,
+            couplers_amount: 1.0,
+            couplers_radius: 0.002,
+            grain_amount: 0.03,
+            grain_size: 3.0,
+            ..Params::default()
+        };
+        let large = Params {
+            film_format: 72.0,
+            ..p.clone()
+        };
+        let halved = Params {
+            halation_radius: 0.01,
+            couplers_radius: 0.001,
+            grain_amount: 0.015,
+            grain_size: 1.5,
+            ..p.clone()
+        };
+        let got = render_seeded(&ws, &large, &lut, 7);
+        assert_eq!(got.data, render_seeded(&ws, &halved, &lut, 7).data);
+        assert_ne!(got.data, render_seeded(&ws, &p, &lut, 7).data);
+    }
+
     /// The preview's caching (kept steps, exposure as a gain, kept highlight base) must give
     /// the full render of the equivalent frame after any sequence of changes.
     #[test]
@@ -794,6 +835,7 @@ mod tests {
             (11, 1.5),
             (12, 1.5),
             (13, 0.8),
+            (14, 0.8),
         ] {
             match step {
                 0 => {}
@@ -824,6 +866,7 @@ mod tests {
                     p.couplers_radius = 0.002;
                 }
                 13 => p.couplers_amount = 0.6,
+                14 => p.film_format = 70.0,
                 _ => {}
             }
             pv.set_exposure(gain);
