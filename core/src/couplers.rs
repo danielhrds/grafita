@@ -84,6 +84,24 @@ fn inverse(m: &M3) -> Option<M3> {
     ])
 }
 
+/// `x` with `m x = b`, by Cramer's rule.
+#[inline(always)]
+fn solve(m: &M3, b: [f32; 3]) -> Option<[f32; 3]> {
+    let d = det(m);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / d;
+    let col = |c: usize| {
+        let mut n = *m;
+        for r in 0..3 {
+            n[r][c] = b[r];
+        }
+        det(&n) * inv
+    };
+    Some([col(0), col(1), col(2)])
+}
+
 impl Couplers {
     /// A `DIRC` block, exactly `b`.
     pub fn from_bytes(b: &[u8]) -> io::Result<Self> {
@@ -200,8 +218,7 @@ impl Couplers {
             // d c_m / d s_k = slope_k M[k][m]
             let jac: M3 = [0, 1, 2]
                 .map(|m| [0, 1, 2].map(|k| (m == k) as i32 as f32 - slope[k] * self.m[k][m]));
-            let Some(inv) = inverse(&jac) else { break };
-            let d = mul(&inv, r);
+            let Some(d) = solve(&jac, r) else { break };
             s = [0, 1, 2].map(|k| s[k] + d[k]);
         }
         let delta = [0, 1, 2].map(|k| layer[k] * ((s[k] * LOG2_10).exp2() - 1.0));
@@ -236,23 +253,40 @@ pub fn tail_reduction(cp: &Couplers, p: &Params, long: usize) -> usize {
     ((narrowest / MIN_SIGMA).floor() as usize).max(1)
 }
 
-/// [`inhibitor_rows`] of rows of a `w` pixels wide frame, averaged over `f` x `f` blocks. Rows
-/// taken in runs that start at multiples of `f` give, put together, the reduction of the frame.
-pub fn reduce_inhibitor(cp: &Couplers, rows: &[f32], w: usize, f: usize) -> Vec<f32> {
-    let c = inhibitor_rows(cp, rows);
-    if f == 1 {
-        return c;
-    }
-    let r = reduce(&c, w, f);
+/// The row of block row `by` (blocks of `f` rows) the tail is taken from: the block's middle
+/// row. The tail is smooth over many blocks, so one row stands for each block, and a frame
+/// rendered in bands computes 1 row in `f` for it instead of all.
+pub fn tail_row(by: usize, f: usize, h: usize) -> usize {
+    (by * f + f / 2).min(h - 1)
+}
+
+/// [`inhibitor_rows`] of the scene-linear row from [`tail_row`], averaged over runs of `f`
+/// pixels: one row of the reduced inhibition.
+pub fn reduce_inhibitor(cp: &Couplers, row: &[f32], f: usize) -> Vec<f32> {
+    let c = inhibitor_rows(cp, row);
+    let r = reduce_row(&c, f);
     buf::give(c);
     r
 }
 
-fn reduce(c: &[f32], w: usize, f: usize) -> Vec<f32> {
+fn reduce_row(c: &[f32], f: usize) -> Vec<f32> {
     if f == 1 {
         return buf::copy(c);
     }
-    reduce_ch(c, w, c.len() / (3 * w), 3, f).0
+    reduce_ch(c, c.len() / 3, 1, 3, f).0
+}
+
+/// The reduced inhibition of a `w` x `h` frame from its inhibition `c`.
+fn reduce_frame(c: &[f32], w: usize, h: usize, f: usize) -> Vec<f32> {
+    let row = 3 * w;
+    let mut out = Vec::with_capacity(w.div_ceil(f) * h.div_ceil(f) * 3);
+    for by in 0..h.div_ceil(f) {
+        let y = tail_row(by, f, h);
+        let r = reduce_row(&c[y * row..(y + 1) * row], f);
+        out.extend_from_slice(&r);
+        buf::give(r);
+    }
+    out
 }
 
 /// The tail of the spread, times its weight, kept at the reduced size it is blurred at and
@@ -264,7 +298,7 @@ pub struct Tail {
 }
 
 impl Tail {
-    /// The tail of a `w` x `h` frame from [`reduce_inhibitor`] of all of it.
+    /// The tail of a `w` x `h` frame from [`reduce_inhibitor`] of each of its [`tail_row`]s.
     pub fn new(cp: &Couplers, reduced: Vec<f32>, w: usize, h: usize, p: &Params) -> Self {
         let long = w.max(h);
         let f = tail_reduction(cp, p, long);
@@ -351,15 +385,21 @@ fn apply_with(
 /// The step over a whole frame.
 pub fn apply(ws: &Image, p: &Params, cp: &Couplers) -> Image {
     let (w, h) = (ws.width, ws.height);
+    Image::from_vec(w, h, apply_frame(cp, &ws.data, w, h, p))
+}
+
+/// [`apply`] of the `w` x `h` frame in `rows`, with the inhibition computed once for the tail
+/// and the near spread.
+pub fn apply_frame(cp: &Couplers, rows: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
     let long = w.max(h);
     let f = tail_reduction(cp, p, long);
-    let c = inhibitor_rows(cp, &ws.data);
-    let tail = Tail::new(cp, reduce(&c, w, f), w, h, p);
+    let c = inhibitor_rows(cp, rows);
+    let tail = Tail::new(cp, reduce_frame(&c, w, h, f), w, h, p);
     let t = tail.rows(0, h);
-    let out = apply_with(cp, &ws.data, &c, w, long, 0..h, &t, p);
+    let out = apply_with(cp, rows, &c, w, long, 0..h, &t, p);
     buf::give(c);
     buf::give(t);
-    Image::from_vec(w, h, out)
+    out
 }
 
 #[cfg(test)]
@@ -452,14 +492,9 @@ pub(crate) mod tests {
         let long = w.max(h);
         let f = tail_reduction(&cp, &p, long);
         let mut reduced = Vec::new();
-        for y0 in (0..h).step_by(16 * f) {
-            let y1 = (y0 + 16 * f).min(h);
-            reduced.extend(reduce_inhibitor(
-                &cp,
-                &ws.data[y0 * w * 3..y1 * w * 3],
-                w,
-                f,
-            ));
+        for by in 0..h.div_ceil(f) {
+            let y = tail_row(by, f, h);
+            reduced.extend(reduce_inhibitor(&cp, &ws.data[y * w * 3..(y + 1) * w * 3], f));
         }
         let tail = Tail::new(&cp, reduced, w, h, &p);
         let m = margin(&p, long);

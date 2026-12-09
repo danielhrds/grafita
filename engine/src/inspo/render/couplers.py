@@ -91,13 +91,29 @@ def tail_reduction(long_side: int, sigma: float, tail_ratio: float) -> int:
     return max(1, int(_EXP_AS_GAUSSIANS[0][1] * tail_ratio * sigma // _MIN_SIGMA))
 
 
+def tail_rows(h: int, f: int) -> np.ndarray:
+    """The one row of each block of `f` rows the tail is taken from: the block's middle row."""
+    return np.minimum(np.arange(-(-h // f)) * f + f // 2, h - 1)
+
+
+def reduce_tail(c: np.ndarray, f: int) -> np.ndarray:
+    """Inhibition `c` of the rows from `tail_rows`, averaged over runs of `f` pixels (the last
+    run partial), in float64 as the core sums."""
+    w = c.shape[1]
+    starts = np.arange(0, w, f)
+    sums = np.add.reduceat(c.astype(np.float64), starts, axis=1)
+    counts = np.minimum(starts + f, w) - starts
+    return (sums / counts[None, :, None]).astype(np.float32)
+
+
 def tail(c: np.ndarray, sigma: float, tail_ratio: float, tail_w: float) -> np.ndarray:
-    """w times the exponential tail of the diffusion, blurred on a reduced copy (as halation)."""
+    """w times the exponential tail of the diffusion, blurred on a reduced copy (as halation).
+    The tail is smooth over many blocks, so each block is represented by its middle row only:
+    a renderer working in bands of rows computes 1 row in `f` for it instead of all."""
     h, w = c.shape[:2]
     lam = tail_ratio * sigma
     f = tail_reduction(max(h, w), sigma, tail_ratio)
-    planes = [Image.fromarray(np.ascontiguousarray(c[..., k], np.float32), "F") for k in range(3)]
-    src = np.stack([np.asarray(p.reduce(f)) if f > 1 else np.asarray(p) for p in planes], -1)
+    src = reduce_tail(c[tail_rows(h, f)], f) if f > 1 else c.astype(np.float32)
     field = sum(a * gaussian_blur(src, s * lam / f) for a, s in _EXP_AS_GAUSSIANS)
     if f > 1:
         box = (0.0, 0.0, w / f, h / f)

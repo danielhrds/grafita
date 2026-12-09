@@ -210,17 +210,21 @@ pub fn blur_with(src: &[f32], w: usize, ch: usize, k: &[f32]) -> Vec<f32> {
     });
     let mut out = buf::take(src.len());
     for_parts(&mut out, row, |start, part| {
+        // the row with its edge pixels repeated r times each side, so every tap is one run
+        let mut pad = vec![0.0f32; row + 2 * r * ch];
         for (j, o) in part.chunks_mut(row).enumerate() {
             let s = &tmp[start + j * row..start + (j + 1) * row];
-            for x in 0..w {
-                let mut acc = [0.0f32; 4];
-                for (t, &wt) in k.iter().enumerate() {
-                    let sx = (x + t).saturating_sub(r).min(w - 1);
-                    for c in 0..ch {
-                        acc[c] += wt * s[sx * ch + c];
-                    }
+            for e in 0..r {
+                pad[e * ch..(e + 1) * ch].copy_from_slice(&s[..ch]);
+                let at = (r + w + e) * ch;
+                pad[at..at + ch].copy_from_slice(&s[row - ch..]);
+            }
+            pad[r * ch..r * ch + row].copy_from_slice(s);
+            o.fill(0.0);
+            for (t, &wt) in k.iter().enumerate() {
+                for (o, v) in o.iter_mut().zip(&pad[t * ch..t * ch + row]) {
+                    *o += wt * v;
                 }
-                o[x * ch..x * ch + ch].copy_from_slice(&acc[..ch]);
             }
         }
     });
@@ -519,6 +523,42 @@ pub fn reduce_ch(src: &[f32], w: usize, h: usize, ch: usize, f: usize) -> (Vec<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The padded-row pass must give exactly the per-pixel clamped sum, taps in the same order.
+    #[test]
+    fn blur_with_matches_the_clamped_sum_exactly() {
+        for (w, h, ch, sigma) in [(37, 11, 3, 3.3), (5, 4, 1, 2.0), (64, 9, 3, 0.4)] {
+            let src: Vec<f32> = (0..w * h * ch)
+                .map(|i| ((i * 7919) % 211) as f32 / 37.0)
+                .collect();
+            let k = sampled_gaussian_weights(sigma);
+            let r = k.len() / 2;
+            let row = w * ch;
+            let mut tmp = vec![0.0f32; src.len()];
+            for y in 0..h {
+                for (t, &wt) in k.iter().enumerate() {
+                    let sy = (y + t).saturating_sub(r).min(h - 1);
+                    for i in 0..row {
+                        tmp[y * row + i] += wt * src[sy * row + i];
+                    }
+                }
+            }
+            let mut want = vec![0.0f32; src.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..ch {
+                        let mut acc = 0.0f32;
+                        for (t, &wt) in k.iter().enumerate() {
+                            let sx = (x + t).saturating_sub(r).min(w - 1);
+                            acc += wt * tmp[y * row + sx * ch + c];
+                        }
+                        want[y * row + x * ch + c] = acc;
+                    }
+                }
+            }
+            assert_eq!(blur_with(&src, w, ch, &k), want, "{w}x{h}x{ch} sigma {sigma}");
+        }
+    }
 
     #[test]
     fn box_keeps_constants_and_mean() {

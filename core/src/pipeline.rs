@@ -179,20 +179,31 @@ pub fn render_bands(
     };
     let film = couplers::active(p, lut.couplers.as_deref());
     let cm = film.map_or(0, |_| couplers::margin(p, long));
-    let tail = film.map(|cp| {
+    // gathered in a pass of its own only when a band is asked for: the whole frame takes its
+    // tail from the inhibition it computes anyway
+    let tail = std::cell::OnceCell::new();
+    let gather_tail = |cp: &couplers::Couplers| {
         let f = couplers::tail_reduction(cp, p, long);
         let mut reduced = Vec::with_capacity(w.div_ceil(f) * h.div_ceil(f) * 3);
-        for (y0, y1) in bands(band.div_ceil(f) * f) {
-            let rows = scene(y0, y1);
-            let r = couplers::reduce_inhibitor(cp, &rows, w, f);
+        for by in 0..h.div_ceil(f) {
+            let y = couplers::tail_row(by, f, h);
+            let row = scene(y, y + 1);
+            let r = couplers::reduce_inhibitor(cp, &row, f);
             reduced.extend_from_slice(&r);
             crate::buf::give(r);
-            crate::buf::give(rows);
+            crate::buf::give(row);
         }
         couplers::Tail::new(cp, reduced, w, h, p)
-    });
-    let developed = |y0: usize, y1: usize| match (film, &tail) {
-        (Some(cp), Some(t)) => {
+    };
+    let developed = |y0: usize, y1: usize| match film {
+        Some(cp) if y0 == 0 && y1 == h => {
+            let rows = scene(0, h);
+            let out = couplers::apply_frame(cp, &rows, w, h, p);
+            crate::buf::give(rows);
+            out
+        }
+        Some(cp) => {
+            let t = tail.get_or_init(|| gather_tail(cp));
             let (lo, hi) = (y0.saturating_sub(cm), (y1 + cm).min(h));
             let rows = scene(lo, hi);
             let tr = t.rows(y0, y1);
@@ -201,7 +212,7 @@ pub fn render_bands(
             crate::buf::give(tr);
             out
         }
-        _ => scene(y0, y1),
+        None => scene(y0, y1),
     };
     let lit = lights::active(p);
     let lm = if lit { lights::margin(long) } else { 0 };
