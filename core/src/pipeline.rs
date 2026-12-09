@@ -7,7 +7,7 @@ use crate::image::Image;
 use crate::lut::Lut3D;
 use crate::parallel::for_chunks;
 use crate::params::Params;
-use crate::resample::{Filter, gaussian_blur, resize_ch_mapped};
+use crate::resample::{Filter, Resizer, gaussian_blur};
 use crate::{finish, grain, halation, highlights, lights, streaks, vibrance};
 
 fn clip(img: &mut Image) {
@@ -279,27 +279,65 @@ pub fn downscaled_size(width: usize, height: usize, long_side: usize) -> (usize,
 /// render curves are closer to a power than to a line, so a reduced frame averaged this way
 /// renders much closer to the full render reduced afterwards, mostly on bright edges.
 pub fn downscale(img: &Image, long_side: usize) -> Image {
-    let long = img.width.max(img.height);
-    if long <= long_side {
-        return img.clone();
+    let w = img.width;
+    let rows = |y0: usize, y1: usize| crate::buf::copy(&img.data[y0 * w * 3..y1 * w * 3]);
+    downscale_rows(w, img.height, &rows, long_side)
+}
+
+/// [`downscale`] of a `w` x `h` frame read a band of rows at a time from `rows`, so the frame
+/// never has to be held whole in floats.
+pub fn downscale_rows(
+    w: usize,
+    h: usize,
+    rows: &(dyn Fn(usize, usize) -> Vec<f32> + Sync),
+    long_side: usize,
+) -> Image {
+    let Some(mut d) = Downscaler::new(w, h, long_side) else {
+        return Image::from_vec(w, h, rows(0, h));
+    };
+    for y0 in (0..h).step_by(256) {
+        let band = rows(y0, (y0 + 256).min(h));
+        d.add(&band);
+        crate::buf::give(band);
     }
-    let (w, h) = downscaled_size(img.width, img.height, long_side);
-    let sqrt = |v: f32| v.abs().sqrt().copysign(v);
-    let mut data = resize_ch_mapped(
-        Filter::Bilinear,
-        &img.data,
-        img.width,
-        img.height,
-        3,
-        w,
-        h,
-        None,
-        sqrt,
-    );
-    for_chunks(&mut data, 1 << 16, |_, c| {
-        c.iter_mut().for_each(|v| *v *= v.abs())
-    });
-    Image::from_vec(w, h, data)
+    d.finish()
+}
+
+/// [`downscale`] fed the frame's rows in order, any number at a time.
+pub struct Downscaler {
+    r: Resizer,
+    tmp: Vec<f32>,
+}
+
+impl Downscaler {
+    /// `None` when the frame is no larger than `long_side` and is kept as it is.
+    pub fn new(w: usize, h: usize, long_side: usize) -> Option<Self> {
+        if w.max(h) <= long_side {
+            return None;
+        }
+        let (ow, oh) = downscaled_size(w, h, long_side);
+        Some(Downscaler {
+            r: Resizer::new(Filter::Bilinear, w, h, 3, ow, oh, None),
+            tmp: Vec::with_capacity(ow * 3 * h),
+        })
+    }
+
+    pub fn add(&mut self, rows: &[f32]) {
+        let part = self
+            .r
+            .horizontal_mapped(rows, |v: f32| v.abs().sqrt().copysign(v));
+        self.tmp.extend_from_slice(&part);
+        crate::buf::give(part);
+    }
+
+    pub fn finish(self) -> Image {
+        let (ow, oh) = (self.r.out_w, self.r.out_h);
+        let mut data = self.r.vertical(&self.tmp, 0, 0, oh);
+        for_chunks(&mut data, 1 << 16, |_, c| {
+            c.iter_mut().for_each(|v| *v *= v.abs())
+        });
+        Image::from_vec(ow, oh, data)
+    }
 }
 
 /// Steps of the interactive render, in order. Each keeps its result and re-runs only when the

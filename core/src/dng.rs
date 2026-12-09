@@ -725,9 +725,57 @@ pub fn metadata(b: &[u8]) -> io::Result<Metadata> {
     Ok(parse(b)?.0)
 }
 
+/// What [`Raw::linear`] subtracts and divides by: the black level at each position of the
+/// BlackLevel pattern for each channel, and each channel's range from mean black to white.
+pub struct Levels {
+    black: Vec<f32>,
+    br: usize,
+    bc: usize,
+    scale: [f32; 3],
+}
+
+impl Levels {
+    /// [`value`](Self::value) of every sample of row `y`.
+    pub fn row(&self, src: &[u16], y: usize, out: &mut [f32]) {
+        let pattern = &self.black[(y % self.br) * self.bc * 3..][..self.bc * 3];
+        if self.bc == 1 {
+            let (b, s) = (&pattern[..3], &self.scale);
+            for (o, v) in out
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<3>().0)
+            {
+                for c in 0..3 {
+                    o[c] = (v[c] as f32 - b[c]) / s[c];
+                }
+            }
+        } else {
+            for (x, (o, v)) in out
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<3>().0)
+                .enumerate()
+            {
+                let b = &pattern[(x % self.bc) * 3..][..3];
+                for c in 0..3 {
+                    o[c] = (v[c] as f32 - b[c]) / self.scale[c];
+                }
+            }
+        }
+    }
+
+    /// The linear value of sample `v`, channel `c` of the pixel at (`x`, `y`).
+    #[inline(always)]
+    pub fn value(&self, v: u16, x: usize, y: usize, c: usize) -> f32 {
+        let b = self.black[((y % self.br) * self.bc + x % self.bc) * 3 + c];
+        (v as f32 - b) / self.scale[c]
+    }
+}
+
 impl Raw {
-    /// Camera RGB with black at 0 and WhiteLevel at 1, not clipped.
-    pub fn linear(&self) -> Image {
+    pub fn levels(&self) -> Levels {
         let md = &self.md;
         let (br, bc) = md.black_dim;
         let any_black = md.black.iter().any(|&v| v != 0.0);
@@ -740,19 +788,29 @@ impl Raw {
             };
             *s = (md.white[c] - mean) as f32;
         }
-        let black: Vec<f32> = md.black.iter().map(|&v| v as f32).collect();
+        Levels {
+            black: md.black.iter().map(|&v| v as f32).collect(),
+            br,
+            bc,
+            scale,
+        }
+    }
+
+    /// Camera RGB with black at 0 and WhiteLevel at 1, not clipped.
+    pub fn linear(&self) -> Image {
+        Image::from_vec(self.width, self.height, self.linear_rows(0, self.height))
+    }
+
+    /// Rows `y0..y1` of [`linear`](Self::linear).
+    pub fn linear_rows(&self, y0: usize, y1: usize) -> Vec<f32> {
+        let levels = self.levels();
         let w = self.width;
-        let mut img = Image::uninit(w, self.height);
-        let src = &self.data;
-        parallel::for_chunks(&mut img.data, w * 3, |start, out: &mut [f32]| {
-            for (i, o) in out.iter_mut().enumerate() {
-                let k = start + i;
-                let (p, c) = (k / 3, k % 3);
-                let (y, x) = (p / w, p % w);
-                let b = black[((y % br) * bc + x % bc) * 3 + c];
-                *o = (src[k] as f32 - b) / scale[c];
-            }
+        let mut out = crate::buf::take(w * (y1 - y0) * 3);
+        let src = &self.data[y0 * w * 3..y1 * w * 3];
+        parallel::for_chunks(&mut out, w * 3, |start, out: &mut [f32]| {
+            let y = start / (w * 3);
+            levels.row(&src[start..start + w * 3], y0 + y, out);
         });
-        img
+        out
     }
 }

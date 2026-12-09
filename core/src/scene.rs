@@ -352,12 +352,19 @@ pub fn bin_pixels(img: &Image, factor: usize) -> Image {
     if factor <= 1 {
         return img.clone();
     }
-    let (w, h) = (img.width / factor, img.height / factor);
-    let mut out = Image::uninit(w, h);
+    let data = bin_rows(&img.data, img.width, img.height, factor);
+    Image::from_vec(img.width / factor, img.height / factor, data)
+}
+
+/// [`bin_pixels`] of the `sw` x `sh` frame `src`.
+fn bin_rows(src: &[f32], sw: usize, sh: usize, factor: usize) -> Vec<f32> {
+    if factor <= 1 {
+        return src.to_vec();
+    }
+    let (w, h) = (sw / factor, sh / factor);
+    let mut out = vec![0f32; w * h * 3];
     let n = (factor * factor) as f64;
-    let src = &img.data;
-    let sw = img.width;
-    parallel::for_chunks(&mut out.data, w * 3, |start, row: &mut [f32]| {
+    parallel::for_chunks(&mut out, w * 3, |start, row: &mut [f32]| {
         let y = start / (w * 3);
         for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let mut s = [0f64; 3];
@@ -430,6 +437,75 @@ pub fn auto_exposure(lin: &Image, y_row: [f64; 3], baseline: f64, p: &Params) ->
 
 pub fn exposure_stats(lin: &Image, y_row: [f64; 3], baseline: f64) -> ExposureStats {
     let small = bin_pixels(lin, (lin.width / STAT_WIDTH).max(1));
+    stats_of_small(&small, y_row, baseline)
+}
+
+/// [`exposure_stats`] of a `w` x `h` frame read a band of rows at a time from `rows`.
+fn exposure_stats_rows(
+    w: usize,
+    h: usize,
+    rows: &dyn Fn(usize, usize) -> Vec<f32>,
+    y_row: [f64; 3],
+    baseline: f64,
+) -> ExposureStats {
+    let mut g = ExposureGather::new(w, h);
+    let band = g.band();
+    for y0 in (0..h).step_by(band) {
+        let part = rows(y0, (y0 + band).min(h));
+        g.add(&part);
+        crate::buf::give(part);
+    }
+    g.finish(y_row, baseline)
+}
+
+/// [`exposure_stats`] fed the frame's rows in order, in bands of a multiple of
+/// [`band`](Self::band) rows (the last one may be shorter).
+pub struct ExposureGather {
+    w: usize,
+    h: usize,
+    factor: usize,
+    seen: usize,
+    small: Vec<f32>,
+}
+
+impl ExposureGather {
+    pub fn new(w: usize, h: usize) -> Self {
+        let factor = (w / STAT_WIDTH).max(1);
+        ExposureGather {
+            w,
+            h,
+            factor,
+            seen: 0,
+            small: Vec::with_capacity(w / factor * (h / factor) * 3),
+        }
+    }
+
+    /// Bands of a multiple of this many rows keep the bins whole.
+    pub fn band(&self) -> usize {
+        self.factor * (256 / self.factor).max(1)
+    }
+
+    pub fn add(&mut self, rows: &[f32]) {
+        let n = rows.len() / (self.w * 3);
+        let y0 = self.seen;
+        self.seen += n;
+        // bins never straddle bands, so the bands give the frame's bins
+        let used = (self.h / self.factor * self.factor).min(y0 + n);
+        if used <= y0 {
+            return;
+        }
+        let part = &rows[..(used - y0) * self.w * 3];
+        self.small
+            .extend_from_slice(&bin_rows(part, self.w, used - y0, self.factor));
+    }
+
+    pub fn finish(self, y_row: [f64; 3], baseline: f64) -> ExposureStats {
+        let (sw, sh) = (self.w / self.factor, self.h / self.factor);
+        stats_of_small(&Image::from_vec(sw, sh, self.small), y_row, baseline)
+    }
+}
+
+fn stats_of_small(small: &Image, y_row: [f64; 3], baseline: f64) -> ExposureStats {
     let yr = y_row.map(|v| v as f32);
     let b = baseline as f32;
     let mut y: Vec<f32> = small
@@ -638,12 +714,26 @@ pub fn apply_matrix_oriented_rows(
     y0: usize,
     y1: usize,
 ) -> Vec<f32> {
+    let (w, src) = (img.width, &img.data);
+    oriented_rows_with(img.width, img.height, m, orientation, y0, y1, |sx, sy| {
+        src[(sy * w + sx) * 3..][..3].try_into().unwrap()
+    })
+}
+
+/// Upright rows `y0..y1` of a `w` x `h` frame whose pixel at (x, y) is `px(x, y)`, through `m`.
+fn oriented_rows_with<F: Fn(usize, usize) -> [f32; 3] + Sync>(
+    w: usize,
+    h: usize,
+    m: &M64,
+    orientation: u32,
+    y0: usize,
+    y1: usize,
+    px: F,
+) -> Vec<f32> {
     let (k, flip) = orientation_steps(orientation);
-    let (w, h) = (img.width, img.height);
-    let (ow, _) = oriented_size(img, orientation);
+    let ow = if k % 2 == 1 { h } else { w };
     let m32 = m.map(|r| r.map(|v| v as f32));
     let mut out = crate::buf::take(ow * (y1 - y0) * 3);
-    let src = &img.data;
     parallel::for_chunks(&mut out, ow * 3, |start, row: &mut [f32]| {
         let y = y0 + start / (ow * 3);
         for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
@@ -654,7 +744,7 @@ pub fn apply_matrix_oriented_rows(
                 _ => (y, x),
             };
             let sx = if flip { w - 1 - sx } else { sx };
-            let p = &src[(sy * w + sx) * 3..][..3];
+            let p = px(sx, sy);
             for c in 0..3 {
                 o[c] = p[0] * m32[c][0] + p[1] * m32[c][1] + p[2] * m32[c][2];
             }
@@ -672,16 +762,127 @@ pub struct Info {
     pub hot_pixels: usize,
 }
 
+fn repairs_hot_pixels(raw: &Raw, p: &Params) -> bool {
+    p.hot_pixel_sigma > 0.0
+        && raw.md.exposure_time.unwrap_or(0.0) >= p.hot_pixel_min_exposure_s as f64
+}
+
 /// Camera RGB normalized, with hot pixels repaired on long exposures.
 pub fn camera_linear(raw: &Raw, p: &Params) -> (Image, usize) {
     let mut lin = raw.linear();
     let mut hot = 0;
-    if p.hot_pixel_sigma > 0.0
-        && raw.md.exposure_time.unwrap_or(0.0) >= p.hot_pixel_min_exposure_s as f64
-    {
+    if repairs_hot_pixels(raw, p) {
         hot = hot::remove(&mut lin, p.hot_pixel_sigma, p.hot_pixel_ratio);
     }
     (lin, hot)
+}
+
+/// [`camera_linear`] held as the decoded integers, half the size of the float frame, and made
+/// float a band of rows at a time when read; or as the float frame itself when hot pixels were
+/// looked for in it. Both read back the values of [`camera_linear`].
+pub enum Linear {
+    Raw(Raw),
+    Image(Image),
+}
+
+impl Linear {
+    pub fn new(raw: Raw, p: &Params) -> (Self, usize) {
+        if repairs_hot_pixels(&raw, p) {
+            let (lin, hot) = camera_linear(&raw, p);
+            (Linear::Image(lin), hot)
+        } else {
+            (Linear::Raw(raw), 0)
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        match self {
+            Linear::Raw(r) => r.width,
+            Linear::Image(i) => i.width,
+        }
+    }
+
+    pub fn height(&self) -> usize {
+        match self {
+            Linear::Raw(r) => r.height,
+            Linear::Image(i) => i.height,
+        }
+    }
+
+    /// Rows `y0..y1`.
+    pub fn rows(&self, y0: usize, y1: usize) -> Vec<f32> {
+        match self {
+            Linear::Raw(r) => r.linear_rows(y0, y1),
+            Linear::Image(i) => crate::buf::copy(&i.data[y0 * i.width * 3..y1 * i.width * 3]),
+        }
+    }
+
+    /// Width and height once turned upright.
+    pub fn oriented_size(&self, orientation: u32) -> (usize, usize) {
+        let (k, _) = orientation_steps(orientation);
+        let (w, h) = (self.width(), self.height());
+        if k % 2 == 1 { (h, w) } else { (w, h) }
+    }
+
+    /// Rows `y0..y1` of [`apply_matrix_oriented`] of this frame.
+    pub fn oriented_rows(&self, m: &M64, orientation: u32, y0: usize, y1: usize) -> Vec<f32> {
+        match self {
+            Linear::Image(img) => apply_matrix_oriented_rows(img, m, orientation, y0, y1),
+            Linear::Raw(r) => {
+                let (levels, w, data) = (r.levels(), r.width, &r.data);
+                oriented_rows_with(w, r.height, m, orientation, y0, y1, |sx, sy| {
+                    let k = (sy * w + sx) * 3;
+                    [0, 1, 2].map(|c| levels.value(data[k + c], sx, sy, c))
+                })
+            }
+        }
+    }
+}
+
+/// [`measure_exposure_rows`] and [`pipeline::downscale`](crate::pipeline::downscale) of `lin`
+/// to each long side in `sizes`, reading the frame once.
+pub fn measure_and_downscale(
+    lin: &Linear,
+    md: &Metadata,
+    sizes: &[usize],
+) -> (ExposureStats, Vec<Image>) {
+    let (w, h) = (lin.width(), lin.height());
+    let mut g = ExposureGather::new(w, h);
+    let mut views: Vec<_> = sizes
+        .iter()
+        .map(|&s| crate::pipeline::Downscaler::new(w, h, s))
+        .collect();
+    let band = g.band();
+    for y0 in (0..h).step_by(band) {
+        let rows = lin.rows(y0, (y0 + band).min(h));
+        g.add(&rows);
+        for d in views.iter_mut().flatten() {
+            d.add(&rows);
+        }
+        crate::buf::give(rows);
+    }
+    let camera = camera_to_xyz(md);
+    let stats = g.finish(camera.matrix[1], 2f64.powf(md.baseline_exposure));
+    let images = views
+        .into_iter()
+        .map(|d| match d {
+            Some(d) => d.finish(),
+            None => Image::from_vec(w, h, lin.rows(0, h)),
+        })
+        .collect();
+    (stats, images)
+}
+
+/// [`measure_exposure`] of a [`Linear`] frame.
+pub fn measure_exposure_rows(lin: &Linear, md: &Metadata) -> ExposureStats {
+    let camera = camera_to_xyz(md);
+    exposure_stats_rows(
+        lin.width(),
+        lin.height(),
+        &|y0, y1| lin.rows(y0, y1),
+        camera.matrix[1],
+        2f64.powf(md.baseline_exposure),
+    )
 }
 
 /// Scene-referred ACEScg with exposure applied, upright.
@@ -729,6 +930,88 @@ pub fn from_linear(lin: &Image, md: &Metadata, p: &Params, hot_pixels: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bits(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn test_raw(w: usize, h: usize) -> Raw {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let data = (0..w * h * 3)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % 17_000) as u16
+            })
+            .collect();
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        Raw {
+            md: Metadata {
+                make: String::new(),
+                model: String::new(),
+                unique_camera_model: String::new(),
+                width: w,
+                height: h,
+                bits_per_sample: 16,
+                compression: 1,
+                orientation: 1,
+                black_dim: (2, 2),
+                black: (0..12).map(|i| 500.0 + 7.0 * i as f64).collect(),
+                white: [16_000.0, 16_100.0, 15_900.0],
+                as_shot_neutral: [0.5, 1.0, 0.6],
+                baseline_exposure: 0.3,
+                color_matrix: [Some(id), None],
+                forward_matrix: [None, None],
+                camera_calibration: [None, None],
+                calibration_illuminant: [21, 0],
+                analog_balance: [1.0; 3],
+                active_area: [0, 0, h, w],
+                default_crop: [0, 0, w, h],
+                opcodes: Vec::new(),
+                iso: None,
+                exposure_time: None,
+                f_number: None,
+                cfa: None,
+            },
+            width: w,
+            height: h,
+            data,
+        }
+    }
+
+    #[test]
+    fn integer_frame_reads_as_the_float_frame() {
+        let raw = test_raw(2100, 45);
+        let p = Params::default();
+        let (want, _) = camera_linear(&raw, &p);
+        let md = raw.md.clone();
+        let (lin, _) = Linear::new(raw, &p);
+        assert!(matches!(lin, Linear::Raw(_)));
+        assert!(bits(&lin.rows(0, 45), &want.data));
+        assert!(bits(
+            &lin.rows(17, 30),
+            &want.data[17 * 2100 * 3..30 * 2100 * 3]
+        ));
+        let m = [[0.9, 0.2, -0.1], [0.05, 1.1, -0.15], [0.0, -0.3, 1.3]];
+        for o in 1..=8 {
+            let (_, oh) = lin.oriented_size(o);
+            assert_eq!(lin.oriented_size(o), oriented_size(&want, o));
+            assert!(bits(
+                &lin.oriented_rows(&m, o, 3, oh - 2),
+                &apply_matrix_oriented_rows(&want, &m, o, 3, oh - 2)
+            ));
+        }
+        let (stats, views) = measure_and_downscale(&lin, &md, &[700, 3000]);
+        let ex = measure_exposure(&want, &md);
+        assert_eq!(stats.log_avg.to_bits(), ex.log_avg.to_bits());
+        assert_eq!(stats.high.to_bits(), ex.high.to_bits());
+        for (v, side) in views.iter().zip([700, 3000]) {
+            let d = crate::pipeline::downscale(&want, side);
+            assert_eq!((v.width, v.height), (d.width, d.height));
+            assert!(bits(&v.data, &d.data));
+        }
+    }
 
     #[test]
     fn robertson_matches_reference_values() {
