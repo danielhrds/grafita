@@ -58,7 +58,7 @@ val STAGES = listOf(
 /** The basic controls, by section. */
 val SECTIONS = listOf(
     "Luz" to listOf("exposure_ev", "wb_temperature", "wb_tint", "finish_shadows", "finish_blacks", "finish_whites", "finish_mid_darken"),
-    "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint"),
+    "Cor" to listOf("light_chroma", "chroma_vibrance", "finish_saturation", "finish_hue", "finish_shadow_warmth", "finish_shadow_tint", "finish_shadow_reach", "finish_shadow_protect"),
     "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "couplers_amount", "finish_soften", "grain_amount", "film_format"),
 )
 
@@ -310,6 +310,14 @@ private val PARAM_TEXT = mapOf(
         "Puxa só as partes escuras para o magenta ou para o verde. Com Calor nas sombras, define a cor das sombras.",
         "Sombras mais magenta.",
         "Sombras mais verdes."),
+    "finish_shadow_reach" to ParamText("Alcance da cor das sombras",
+        "Até que brilho a cor das sombras chega. No padrão, só as partes escuras recebem a cor. Mais alto, ela chega aos tons médios, como numa rua de filme à noite inteira esverdeada, enquanto os brancos e as partes claras continuam neutros.",
+        "A cor das sombras sobe até os tons médios.",
+        "A cor fica só nos escuros."),
+    "finish_shadow_protect" to ParamText("Proteger cores fortes",
+        "Deixa as cores fortes fora da cor das sombras: lanternas, letreiros e placas mantêm a própria cor, e só os tons neutros ou fracos se tingem.",
+        "Vermelhos e outras cores fortes ficam como estão.",
+        "Em 0, a cor das sombras se soma a tudo: uma lanterna vermelha puxa para o laranja sob sombras verdes."),
     "finish_saturation" to ParamText("Saturação",
         "Mais ou menos cor na foto toda, depois do filme.",
         "Cores mais intensas.",
@@ -363,6 +371,8 @@ private val PARAM_EXAMPLE = mapOf(
     "halation_amount" to "Num poste ou numa lanterna de carro, subir faz aparecer um halo avermelhado em volta da luz. Numa foto de dia, sem luzes fortes, quase não muda nada.",
     "couplers_amount" to "Numa árvore vista de longe, subir separa as folhas umas das outras; numa toalha, os fios ganham relevo. Num céu limpo, nada muda.",
     "film_format" to "Com o grão ligado, 6×7 deixa o céu quase liso, e meio quadro deixa o grão bem visível mesmo de longe. Sem grão, halation nem bordas do filme, não muda nada.",
+    "finish_shadow_reach" to "Rua à noite com Tom nas sombras puxado para o verde: em 0,8, a calçada e o asfalto ficam verdes, e o branco de uma van continua quase branco.",
+    "finish_shadow_protect" to "Com sombras verdes, em 1 as lanternas dos carros e os postes vermelhos continuam vermelhos.",
     "halation_radius" to "Com raio pequeno, o halo parece um contorno vermelho na lâmpada. Com raio grande, vira um brilho que lava a área em volta.",
     "halation_tint" to "Em postes de luz branca, subir deixa o halo alaranjado; descer deixa vermelho.",
     "highlight_compress" to "Janela clara vista de dentro de um quarto: subir segura o branco e mostra a cortina e o que há lá fora, em vez de uma mancha chapada.",
