@@ -138,6 +138,8 @@ fun Editor(
     var frames by remember { mutableIntStateOf(0) }
     var opened by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(true) }
+    // false while the photo shown is its reduced image and the full one is still opening
+    var full by remember { mutableStateOf(true) }
     var dragging by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
@@ -147,8 +149,10 @@ fun Editor(
 
     fun atOpen(values: Map<String, Float>) = Specs.all.filter { it.atOpen }.associate { it.key to values.getValue(it.key) }
 
-    suspend fun openWith(values: Map<String, Float>) {
-        CameraWhite.value = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values), edit.film).cameraWhite
+    suspend fun openWith(values: Map<String, Float>, quick: Boolean = false) {
+        val o = engine.open(uri, PREVIEW_LONG_SIDE, DRAG_LONG_SIDE, valuesText(values), edit.film, quick)
+        CameraWhite.value = o.cameraWhite
+        full = !o.reduced
         openedWith = atOpen(values)
         compare = emptyMap()
     }
@@ -160,10 +164,19 @@ fun Editor(
         edit.crop = Crop.FULL
         edit.cropRatio = 0
         edit.cropFlipped = false
+        val t = System.nanoTime()
         try {
-            val t = System.nanoTime()
-            openWith(edit.values())
+            openWith(edit.values(), quick = true)
             name = displayName(context, uri)
+            if (!full) {
+                Log.i("inspo", "reduced image opened in %.2f s".format((System.nanoTime() - t) / 1e9))
+                opened++
+                busy = false
+                if (engine.completeOpen()) {
+                    full = true
+                    compare = emptyMap()
+                }
+            }
             Log.i("inspo", "opened in %.2f s".format((System.nanoTime() - t) / 1e9))
             if (benchmark) {
                 val keys = BENCHMARK_MOVES.keys.toList()
@@ -286,7 +299,7 @@ fun Editor(
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(Palette.canvas)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            Header(name, edit.preset.name, edit.hasManual, onBack, { ui.panel = Panel.Presets }, ::export, !busy)
+            Header(name, edit.preset.name, edit.hasManual, onBack, { ui.panel = Panel.Presets }, ::export, !busy && full)
             Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned {
                 val p = it.positionInRoot()
                 slot = IntRect(p.x.roundToInt(), p.y.roundToInt(), p.x.roundToInt() + it.size.width, p.y.roundToInt() + it.size.height)

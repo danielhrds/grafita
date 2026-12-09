@@ -10,11 +10,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
-/** One open photo at a time; every native call runs on a single thread. */
+/**
+ * One open photo at a time; every native call runs on a single thread, except the opening of
+ * the full image in [completeOpen], which builds a session of its own beside the open one.
+ */
 class Engine(private val context: Context) {
     private val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private var handle = 0L
@@ -43,8 +47,22 @@ class Engine(private val context: Context) {
     /** The film whose table the open photo renders with (null: the default table). */
     private var loadedFilm: String? = null
 
-    /** `cameraWhite`: the light the camera estimated, as correlated colour temperature (K) and Duv. */
-    class Opened(val width: Int, val height: Int, val info: String, val cameraWhite: Pair<Float, Float>?)
+    /**
+     * `cameraWhite`: the light the camera estimated, as correlated colour temperature (K) and Duv.
+     * `reduced`: opened from the file's reduced image; [completeOpen] then opens the full one.
+     */
+    class Opened(
+        val width: Int, val height: Int, val info: String, val cameraWhite: Pair<Float, Float>?,
+        val reduced: Boolean,
+    )
+
+    /** What [completeOpen] opens the full image from, while the reduced one is open. */
+    private class Pending(
+        val dng: Pair<ByteBuffer, Int>, val look: Pair<ByteBuffer, Int>, val longSide: Int, val dragSide: Int,
+    )
+    private var pending: Pending? = null
+    /** Counts opens, so that a full image opened for an earlier one is dropped. */
+    private var generation = 0
 
     private fun direct(n: Int): ByteBuffer = ByteBuffer.allocateDirect(maxOf(n, 1))
 
@@ -72,8 +90,14 @@ class Engine(private val context: Context) {
 
     private fun error(): Exception = Exception(text(1))
 
-    /** Opens a DNG with `look` (`key = value` lines) as the values renders start from. */
-    suspend fun open(uri: Uri, longSide: Int, dragSide: Int, look: String, film: String?): Opened = withContext(thread) {
+    /**
+     * Opens a DNG with `look` (`key = value` lines) as the values renders start from. With
+     * `quick`, files that hold a reduced image open from it in a fraction of the time, for a
+     * first preview; [completeOpen] then opens the full image.
+     */
+    suspend fun open(
+        uri: Uri, longSide: Int, dragSide: Int, look: String, film: String?, quick: Boolean = false,
+    ): Opened = withContext(thread) {
         if (!lutFile.exists()) throw Exception("film table missing: ${lutFile.path}")
         val dng = context.contentResolver.openFileDescriptor(uri, "r")!!.use { fd ->
             FileInputStream(fd.fileDescriptor).channel.use { ch -> readAll(ch, ch.size()) }
@@ -87,21 +111,66 @@ class Engine(private val context: Context) {
             emptyMap()
         }
         close()
-        val h = Native.open(
-            dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide, dragSide,
-        )
+        generation++
+        var h = if (quick) {
+            Native.open(dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide, dragSide, true)
+        } else 0L
+        val isReduced = h != 0L
+        if (!isReduced) {
+            h = Native.open(dng.first, dng.second, lut.first, lut.second, lookBuf, lookLen, longSide, dragSide, false)
+        }
         if (h == 0L) throw error()
-        handle = h
+        install(h)
         exif = tags
         loadedFilm = film
+        pending = if (isReduced) Pending(dng, lookBuf to lookLen, longSide, dragSide) else null
+        val white = text(4).split(' ').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+        android.util.Log.i("inspo", "open: ${text(0)}")
+        Opened(Native.size(h, 0), Native.size(h, 1), text(0), white, isReduced)
+    }
+
+    /**
+     * Opens the full image of a photo opened from its reduced one and puts it in its place.
+     * The decoding runs off the render thread, so previews of the reduced image go on meanwhile.
+     * False when there is nothing to complete or another photo was opened in the meantime.
+     */
+    suspend fun completeOpen(): Boolean {
+        val (p, gen, film) = withContext(thread) { Triple(pending, generation, loadedFilm) }
+        if (p == null) return false
+        val h = withContext(Dispatchers.Default) {
+            val lut = readFile(lutFor(film))
+            Native.open(p.dng.first, p.dng.second, lut.first, lut.second, p.look.first, p.look.second,
+                p.longSide, p.dragSide, false)
+        }
+        return withContext(thread) {
+            if (gen != generation) {
+                if (h != 0L) Native.close(h)
+                return@withContext false
+            }
+            if (h == 0L) throw error()
+            if (loadedFilm != film) {
+                val (buf, n) = readFile(lutFor(loadedFilm))
+                if (Native.setLut(h, buf, n) != 0) {
+                    Native.close(h)
+                    throw error()
+                }
+            }
+            Native.close(handle)
+            install(h)
+            pending = null
+            android.util.Log.i("inspo", "open: ${text(0)}")
+            true
+        }
+    }
+
+    private fun install(h: Long) {
+        handle = h
         for (view in 0..1) {
             val w = Native.size(h, if (view == 0) 0 else 4)
             val ht = Native.size(h, if (view == 0) 1 else 5)
             pixels[view] = direct(w * ht * 4)
             for (i in 0..1) bitmaps[view][i] = Bitmap.createBitmap(w, ht, Bitmap.Config.ARGB_8888)
         }
-        val white = text(4).split(' ').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 2 }?.let { it[0] to it[1] }
-        Opened(Native.size(h, 0), Native.size(h, 1), text(0), white)
     }
 
     /** Renders the open photo with the table of `film` from now on (null: the default table). */
@@ -182,7 +251,7 @@ class Engine(private val context: Context) {
     }
 
     /** Width and height of a full-size export. */
-    suspend fun fullSize(): Pair<Int, Int> = withContext(thread) { exportSize(0) }
+    suspend fun fullSize(): Pair<Int, Int> = withContext(thread) { Native.size(handle, 2) to Native.size(handle, 3) }
 
     /**
      * Renders at full resolution, or reduced when the full render does not fit in memory, cuts
@@ -255,6 +324,7 @@ class Engine(private val context: Context) {
     fun close() {
         if (handle != 0L) Native.close(handle)
         handle = 0L
+        pending = null
     }
 
     companion object {

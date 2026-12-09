@@ -3,7 +3,10 @@ package io.github.danielhrds.inspo
 import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
-/** The Rust render core (libinspo.so). Buffers must be direct; calls must not overlap. */
+/**
+ * The Rust render core (libinspo.so). Buffers must be direct; calls on the same handle must not
+ * overlap, while [open] may run beside calls on another handle.
+ */
 object Native {
     init {
         System.loadLibrary("inspo")
@@ -13,7 +16,7 @@ object Native {
         dng: ByteBuffer, dngLen: Int,
         lut: ByteBuffer, lutLen: Int,
         look: ByteBuffer, lookLen: Int,
-        longSide: Int, dragSide: Int,
+        longSide: Int, dragSide: Int, reduced: Boolean,
     ): Long
 
     external fun close(handle: Long)

@@ -75,6 +75,9 @@ dependencies = [
 name = "inspo-core"
 version = "0.1.0"
 dependencies = [
+ "jxl-color",
+ "jxl-frame",
+ "jxl-image",
  "jxl-oxide",
 ]
 

@@ -95,6 +95,8 @@ struct Session {
     views: Vec<View>,
     /// upright size of the full image
     full: (usize, usize),
+    /// opened from the file's reduced image, for the preview only: `lin` is not the full image
+    reduced: bool,
     /// grain seed, from the file's bytes
     seed: u64,
     info: String,
@@ -163,7 +165,10 @@ fn session<'a>(h: i64) -> Result<&'a mut Session, String> {
 }
 
 /// Opens a DNG: decodes it, repairs hot pixels, measures the automatic exposure and prepares
-/// the preview. Returns a handle, or 0 on failure.
+/// the preview. Returns a handle, or 0 on failure. With `reduced`, only the file's reduced image
+/// is decoded (see `dng::read_reduced`), with no hot pixel repair, for a first preview while the
+/// full image is opened; such a session cannot export, and fails to open (0) where the file has
+/// no reduced image.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
     env: Env,
@@ -176,7 +181,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
     look_len: i32,
     long_side: i32,
     drag_side: i32,
+    reduced: u8,
 ) -> i64 {
+    let reduced = reduced != 0;
     guard(0, || {
         let (dng_bytes, lut_bytes, look_bytes) = unsafe {
             (
@@ -190,12 +197,27 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             .map_err(|e| format!("film table: {e}"))?;
         let t = Instant::now();
         let seed = dng::seed(&dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())]);
-        let raw = dng::read(&dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())])
-            .map_err(|e| format!("DNG: {e}"))?;
+        let bytes = &dng_bytes[..(dng_len.max(0) as usize).min(dng_bytes.len())];
+        let raw = if reduced {
+            dng::read_reduced(bytes)
+                .map_err(|e| format!("DNG: {e}"))?
+                .ok_or("no reduced image")?
+        } else {
+            dng::read(bytes).map_err(|e| format!("DNG: {e}"))?
+        };
         let t_decode = t.elapsed().as_secs_f64();
         let t = Instant::now();
         let md = raw.md.clone();
-        let (lin, hot) = Linear::new(raw, &look);
+        let size = if reduced {
+            (md.default_crop[2], md.default_crop[3])
+        } else {
+            (raw.width, raw.height)
+        };
+        let (lin, hot) = if reduced {
+            (Linear::Raw(raw), 0)
+        } else {
+            Linear::new(raw, &look)
+        };
         let sides = [long_side, drag_side].map(|side| side.max(64) as usize);
         let (exposure, smalls) = scene::measure_and_downscale(&lin, &md, &sides);
         let auto_ev = exposure.auto_ev(&look);
@@ -204,8 +226,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             .map(|small| {
                 let frame = scene_frame(&md, 0.0, &small, &without_exposure(&look));
                 let mut preview =
-                    Preview::from_frame(frame, lin.width().max(lin.height()), lut.clone())
-                        .with_seed(seed);
+                    Preview::from_frame(frame, size.0.max(size.1), lut.clone()).with_seed(seed);
                 preview.set_exposure(exposure_gain(&exposure, &look));
                 View {
                     lin: small,
@@ -215,9 +236,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             })
             .collect();
         let full = if (5..=8).contains(&md.orientation) {
-            (lin.height(), lin.width())
+            (size.1, size.0)
         } else {
-            (lin.width(), lin.height())
+            size
         };
         let info = format!(
             "{} x {}  {:.0} K  auto {:+.2} EV  hot pixels {hot}  decode {:.2} s  prepare {:.2} s",
@@ -236,6 +257,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
             lut,
             views,
             full,
+            reduced,
             seed,
             info,
             timings: String::new(),
@@ -340,6 +362,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_exportSize(
 ) -> i64 {
     guard(0, || {
         let s = session(h)?;
+        if s.reduced {
+            return Err("the photo is still opening".into());
+        }
         let (w, ht) = (s.lin.width(), s.lin.height());
         let (w, ht) = match long_side {
             n if n > 0 => pipeline::downscaled_size(w, ht, n as usize),
@@ -444,6 +469,9 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
     guard(-1, || {
         let t = Instant::now();
         let s = session(h)?;
+        if s.reduced {
+            return Err("the photo is still opening".into());
+        }
         let pb = unsafe { direct(env, params_buf)? };
         let p = params(s, text(pb, params_len)?)?;
         let mut out = unsafe { Locked::new(env, bitmap)? };
