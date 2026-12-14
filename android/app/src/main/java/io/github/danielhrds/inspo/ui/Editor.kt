@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -317,9 +318,12 @@ fun Editor(
         ) {
             val bmp = versionBmp ?: frame?.bmp
             if (bmp != null) {
+                val painter = croppedPainter(bmp, frame?.n ?: 0, edit.crop)
+                // fill the slot whatever the bitmap's size, so the smaller frames rendered while a slider moves aren't shown smaller
                 Image(
-                    croppedPainter(bmp, frame?.n ?: 0, edit.crop), "Prévia da foto",
-                    Modifier.zoomable(zoom).clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
+                    painter, "Prévia da foto",
+                    Modifier.aspectRatio(painter.intrinsicSize.width / painter.intrinsicSize.height)
+                        .zoomable(zoom).clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
                         detectTapGestures {
                             if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
                         }
