@@ -158,12 +158,22 @@ fun Gallery(state: GalleryState, store: LookStore, onOpen: (Uri) -> Unit, refres
         ) {
             item(span = { GridItemSpan(3) }) {
                 Column(Modifier.padding(top = 20.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Txt("inspo", Ty.display)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt("inspo", Ty.display, Modifier.weight(1f))
+                        val theme = LocalThemePrefs.current
+                        // the first tap leaves "follow the phone" for the opposite of what is shown
+                        RoundIcon(
+                            if (Palette.dark) Icons.sun else Icons.moon,
+                            if (Palette.dark) "Usar o tema claro" else "Usar o tema escuro",
+                            { theme.set(if (Palette.dark) ThemeMode.Light else ThemeMode.Dark) },
+                            background = Palette.canvas,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("DNGs", "Exportadas").forEachIndexed { i, l ->
                             Chip(l, { tab = i },
                                 background = if (tab == i) Palette.ink else Palette.canvas,
-                                color = if (tab == i) Color.White else Palette.ink)
+                                color = if (tab == i) Palette.onInk else Palette.ink)
                         }
                     }
                 }

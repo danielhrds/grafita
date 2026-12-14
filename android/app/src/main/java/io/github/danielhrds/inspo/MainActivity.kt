@@ -17,6 +17,7 @@ import io.github.danielhrds.inspo.ui.Editor
 import io.github.danielhrds.inspo.ui.Gallery
 import io.github.danielhrds.inspo.ui.GalleryState
 import io.github.danielhrds.inspo.ui.InspoTheme
+import io.github.danielhrds.inspo.ui.ThemePrefs
 
 /** Intent extra (boolean): after opening, time preview renders as sliders would move. */
 const val EXTRA_BENCHMARK = "benchmark"
@@ -41,22 +42,24 @@ const val DRAG_LONG_SIDE = 960
 class MainActivity : ComponentActivity() {
     private lateinit var engine: Engine
     private lateinit var store: LookStore
+    private lateinit var theme: ThemePrefs
     /** the photo being edited; null shows the gallery */
     private val photo = mutableStateOf<Uri?>(null)
     private val benchmark = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // the app is always light, whatever the system theme
-        val light = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = light, navigationBarStyle = light)
+        // the theme sets the bar icon colours; the bars themselves stay transparent
+        val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         window.isNavigationBarContrastEnforced = false
         engine = Engine(applicationContext)
         store = LookStore(applicationContext)
+        theme = ThemePrefs(applicationContext)
         photo.value = sharedUri(intent)
         benchmark.value = intent.getBooleanExtra(EXTRA_BENCHMARK, false)
         setContent {
-            InspoTheme {
+            InspoTheme(theme) {
                 var exported by remember { mutableIntStateOf(0) }
                 val gallery = remember { GalleryState() }
                 val uri by photo

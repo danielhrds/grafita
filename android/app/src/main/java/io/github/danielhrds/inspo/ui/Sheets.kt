@@ -201,7 +201,7 @@ private fun ColumnScope.OriginContent(key: String, edit: EditState, close: () ->
     if (b.clipped) Notice(
         Icons.warn,
         "A soma dá ${formatValue(spec, b.raw)}, mas a faixa vai até ${formatValue(spec, if (b.raw > spec.max) spec.max else spec.min)}: parte do efeito foi cortada.",
-        Color(0xFFFDECEA), Palette.danger,
+        Palette.dangerBg, Palette.danger,
     )
     if (abs(b.manual) > 1e-6f) GhostButton("Tirar o ajuste manual", { edit.manual.remove(key) }, Modifier.fillMaxWidth())
 }
@@ -452,7 +452,7 @@ private fun ColumnScope.PresetsContent(ui: EditorUi, edit: EditState, close: () 
     val active = edit.active.count { it.enabled }
     val manual = edit.manual.count { abs(it.value) > 1e-6f }
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFFF8F6FF))
+        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(Palette.picked)
             .border(1.5.dp, Palette.accentMid, RoundedCornerShape(14.dp))
             .tap { ui.target = null; ui.panel = Panel.SavePreset },
         verticalAlignment = Alignment.CenterVertically,

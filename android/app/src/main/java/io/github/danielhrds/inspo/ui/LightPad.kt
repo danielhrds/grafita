@@ -73,15 +73,20 @@ fun LightPad(
             val w = size.width - 2 * pad
             val h = size.height - 2 * pad
             fun pos(x: Float, y: Float) = Offset(pad + (x.coerceIn(-1f, 1f) + 1) / 2 * w, pad + (1 - y.coerceIn(-1f, 1f)) / 2 * h)
-            drawRect(Brush.horizontalGradient(listOf(Color(0xFFB9D3FF), Color(0xFFF7F6F2), Color(0xFFFFD99A))))
-            drawRect(Brush.verticalGradient(listOf(Color(0x66F29AE0), Color(0x00FFFFFF), Color(0x6699D98A))))
+            if (Palette.dark) {
+                drawRect(Brush.horizontalGradient(listOf(Color(0xFF29405F), Color(0xFF2A2930), Color(0xFF5C4620))))
+                drawRect(Brush.verticalGradient(listOf(Color(0x66A0488F), Color(0x00000000), Color(0x66447F3A))))
+            } else {
+                drawRect(Brush.horizontalGradient(listOf(Color(0xFFB9D3FF), Color(0xFFF7F6F2), Color(0xFFFFD99A))))
+                drawRect(Brush.verticalGradient(listOf(Color(0x66F29AE0), Color(0x00FFFFFF), Color(0x6699D98A))))
+            }
             val c = pos(0f, 0f)
-            drawLine(Color(0x2216141F), Offset(c.x, 0f), Offset(c.x, size.height), 1.dp.toPx())
-            drawLine(Color(0x2216141F), Offset(0f, c.y), Offset(size.width, c.y), 1.dp.toPx())
+            drawLine(Palette.shadow, Offset(c.x, 0f), Offset(c.x, size.height), 1.dp.toPx())
+            drawLine(Palette.shadow, Offset(0f, c.y), Offset(size.width, c.y), 1.dp.toPx())
             val b = pos(base.first, base.second)
             drawCircle(Palette.ink, 4.dp.toPx(), b, style = Stroke(1.5.dp.toPx()))
             val p = pos(temperature, tint)
-            drawCircle(Color(0x2216141F), 12.5.dp.toPx(), p + Offset(0f, 1.dp.toPx()))
+            drawCircle(Palette.shadow, 12.5.dp.toPx(), p + Offset(0f, 1.dp.toPx()))
             drawCircle(Palette.surface, 11.dp.toPx(), p)
             drawCircle(Palette.accent, 10.dp.toPx(), p, style = Stroke(2.dp.toPx()))
         }

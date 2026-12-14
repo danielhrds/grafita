@@ -330,17 +330,17 @@ fun Editor(
             if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
             if (frame != null) Box(
                 Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
-                    .background(Color(0xE0FFFFFF))
+                    .background(Palette.glass)
                     .semantics { contentDescription = "Segure para ver a original" }
                     .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.compare, Palette.ink) }
-            if (holding) Tag(if (loadingVersion) "Carregando a original…" else "Original", Palette.ink, Color.White,
+            if (holding) Tag(if (loadingVersion) "Carregando a original…" else "Original", Palette.ink, Palette.onInk,
                 Modifier.align(Alignment.TopStart).padding(10.dp))
             toast?.let {
                 Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
                     .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Txt(it, Ty.label, color = Color.White)
+                    Txt(it, Ty.label, color = Palette.onInk)
                 }
             }
         }
@@ -411,7 +411,7 @@ private fun CircleAction(icon: ImageVector, description: String, onClick: () -> 
 /** The advanced panel's groups: the core's stages, each with its controls. */
 private val STAGE_KEYS = STAGES.map { (stage, title) -> title to Specs.all.filter { it.stage == stage }.map { it.key } }
 
-private val CardLabel = Ty.label.copy(fontSize = 13.sp, lineHeight = 16.sp, color = Palette.ink)
+private val CardLabel get() = Ty.label.copy(fontSize = 13.sp, lineHeight = 16.sp, color = Palette.ink)
 
 /** Scrolls so the item sits in the middle of the row, as far as the ends allow. */
 private suspend fun LazyListState.center(index: Int) {
@@ -435,7 +435,7 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, onD
     val selected = groups[group].second.let { if (ui.selected in it) ui.selected else it.first() }
     Column(
         Modifier.fillMaxWidth()
-            .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), ambientColor = Color(0x2216141F))
+            .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), ambientColor = Palette.shadow)
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Palette.surface)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(top = 8.dp, bottom = 16.dp),
@@ -556,7 +556,7 @@ private fun ControlStrip(
             val changed = b.sets.isNotEmpty() || kotlin.math.abs(b.manual) > 1e-6f
             Column(
                 Modifier.padding(start = if (key in firsts) 12.dp else 0.dp).width(118.dp).clip(shape)
-                    .background(if (on) Color(0xFFF8F6FF) else Palette.surface)
+                    .background(if (on) Palette.picked else Palette.surface)
                     .border(if (on) 1.5.dp else 1.dp, if (on) Palette.accent else Palette.line, shape)
                     .clickable(role = Role.Tab, onClickLabel = textOf(key).label) { onPick(key) }
                     .padding(start = 10.dp, top = 9.dp),
@@ -776,7 +776,7 @@ private fun Fullscreen(
                     shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
                     else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
                 }
-                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xD9FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Palette.glass).padding(horizontal = 10.dp, vertical = 5.dp)) {
                     Txt(hint, Ty.helper, color = Palette.inkSoft)
                 }
             }
@@ -784,7 +784,7 @@ private fun Fullscreen(
         // tools that act on the whole photo, apart from it; the way back to the controls at the end
         Row(
             Modifier.fillMaxWidth()
-                .shadow(16.dp, ambientColor = Color(0x2216141F))
+                .shadow(16.dp, ambientColor = Palette.shadow)
                 .background(Palette.surface)
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 12.dp, vertical = 6.dp),

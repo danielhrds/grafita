@@ -117,6 +117,8 @@ object Icons {
     val check = icon("check", "M5 12l5 5 9-10")
     val crop = icon("crop", "M6 2v14a2 2 0 0 0 2 2h14", "M18 22V8a2 2 0 0 0-2-2H2")
     val reset = icon("reset", "M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5", "M3.5 3.5v5h5")
+    val sun = icon("sun", "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z", "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4")
+    val moon = icon("moon", "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z")
     val external = icon("external", "M14 4h6v6M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5")
 }
 
@@ -303,7 +305,7 @@ fun ValueSlider(
             val xm = x(it.coerceIn(min, max))
             drawRect(Palette.ink, Offset(xm - 1.dp.toPx(), cy - 5.dp.toPx()), Size(2.dp.toPx(), 10.dp.toPx()))
         }
-        drawCircle(Color(0x2216141F), thumbR.toPx() + 1.5.dp.toPx(), Offset(xv, cy + 1.dp.toPx()))
+        drawCircle(Palette.shadow, thumbR.toPx() + 1.5.dp.toPx(), Offset(xv, cy + 1.dp.toPx()))
         drawCircle(Palette.surface, thumbR.toPx(), Offset(xv, cy))
         drawCircle(Palette.accent, thumbR.toPx() - 1.dp.toPx(), Offset(xv, cy),
             style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))

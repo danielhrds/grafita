@@ -84,7 +84,7 @@ fun CropScreen(
     onCancel: () -> Unit,
 ) {
     BackHandler { onCancel() }
-    // light bar icons on the dark screen; the rest of the app is light
+    // light bar icons on the dark screen, whatever the app theme
     val view = LocalView.current
     DisposableEffect(view) {
         val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
@@ -231,7 +231,7 @@ private fun DarkChip(text: String, on: Boolean, enabled: Boolean = true, descrip
         contentAlignment = Alignment.Center,
     ) {
         Txt(text, Ty.labelStrong, maxLines = 1,
-            color = when { on -> Palette.ink; enabled -> Color.White; else -> Color(0xFF6D6A78) })
+            color = when { on -> LightColors.ink; enabled -> Color.White; else -> Color(0xFF6D6A78) })
     }
 }
 
