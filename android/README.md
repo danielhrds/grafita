@@ -10,8 +10,8 @@ Needs a JDK 17 or newer, the Android SDK (`sdk.dir`) and the Android NDK (`inspo
 set in `local.properties`, plus Rust with the `aarch64-linux-android` target:
 
 ```
-sdk.dir=D\:/Tools/android/sdk
-inspo.ndk=D\:/Tools/android/android-ndk-r30
+sdk.dir=/path/to/android/sdk
+inspo.ndk=/path/to/android-ndk
 ```
 
 ```
@@ -21,21 +21,23 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 The Gradle build runs `cargo build` for the phone and packages `libinspo.so`.
 
-## Film table and look
+## Film tables and presets
 
-The film table and the look parameters are not part of the app. Copy them to the app's folder
-on the phone before opening a photo:
+The film tables are not part of the app. Copy the default one to the app's folder on the phone
+before opening a photo; other tables go in `films/` next to it and are offered by name in the
+Film tab:
 
 ```
 adb push film.ilut /sdcard/Android/data/io.github.danielhrds.inspo/files/film.ilut
-adb push look.params /sdcard/Android/data/io.github.danielhrds.inspo/files/look.params
+adb push other.ilut /sdcard/Android/data/io.github.danielhrds.inspo/files/films/other.ilut
 ```
 
-`look.params` holds `key = value` lines with the core's parameter names; the sliders start at
-its values and tapping a slider's name goes back to them.
+Factory presets are `key = value` files in `app/src/main/assets/presets/`, with the core's
+parameter names. Presets and sets made in the app are kept in its private storage.
 
-DNGs can be opened with the button (system file picker) or from another app with Open with or
-Share.
+DNGs can be opened from the app's gallery, from the file picker or from another app with Open
+with or Share. Exports are saved to `Pictures/inspo` with the settings they were made with, so an
+export can be edited again from its DNG.
 
 ## Timing on the phone
 
