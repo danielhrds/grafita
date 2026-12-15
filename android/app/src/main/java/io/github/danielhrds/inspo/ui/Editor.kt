@@ -263,10 +263,10 @@ fun Editor(
     LaunchedEffect(openedWith) { compare = emptyMap() }
     LaunchedEffect(edit.preset) { compare = compare - Version.Preset }
     LaunchedEffect(wanted, edit.preset, openedWith) {
-        if (wanted == Version.Edited) { versionBmp = null; return@LaunchedEffect }
+        if (wanted == Version.Edited) { versionBmp = null; loadingVersion = false; return@LaunchedEffect }
         loadingVersion = true
-        versionBmp = version(wanted)
-        loadingVersion = false
+        // a new choice cancels this load midway, so the flag is cleared here and not only after it
+        try { versionBmp = version(wanted) } finally { loadingVersion = false }
     }
 
     fun export() {
@@ -741,6 +741,23 @@ private fun Fullscreen(
     var pressJob by remember { mutableStateOf<Job?>(null) }
     val shown = if (holding) Version.Original else version
     Column(Modifier.fillMaxSize().background(Palette.surface)) {
+        // the version picker and its note above the photo, never over it
+        Column(
+            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Segmented(listOf("Original", "Filme", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
+            val hint = when {
+                loading -> "Carregando…"
+                holding -> "Segurando: original. Solte para voltar."
+                shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
+                shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
+                shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
+                else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
+            }
+            Txt(hint, Ty.helper, color = Palette.muted, maxLines = 1)
+        }
         Box(
             Modifier.weight(1f).fillMaxWidth().clipToBounds().pointerInput(Unit) {
                 detectTapGestures(
@@ -758,24 +775,6 @@ private fun Fullscreen(
         ) {
             if (bmp != null) {
                 Image(croppedPainter(bmp, n, crop), "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.Fit)
-            }
-            if (!zoom.zoomed) Column(
-                Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars).padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Segmented(listOf("Original", "Filme", "Preset", "Editada"), shown.ordinal, { onVersion(Version.entries[it]) }, Modifier.fillMaxWidth())
-                val hint = when {
-                    loading -> "Carregando…"
-                    holding -> "Segurando: original. Solte para voltar."
-                    shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
-                    shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
-                    shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
-                    else -> "Preset, sets e seus ajustes. É o que vai ser exportado."
-                }
-                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Palette.glass).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Txt(hint, Ty.helper, color = Palette.inkSoft)
-                }
             }
         }
         // tools that act on the whole photo, apart from it; the way back to the controls at the end
