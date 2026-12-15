@@ -88,11 +88,23 @@ import io.github.danielhrds.inspo.Engine
 import io.github.danielhrds.inspo.LookStore
 import io.github.danielhrds.inspo.PREVIEW_LONG_SIDE
 import io.github.danielhrds.inspo.SECTIONS
+import io.github.danielhrds.inspo.SUBGROUPS
 import io.github.danielhrds.inspo.STAGES
 import io.github.danielhrds.inspo.Specs
 import io.github.danielhrds.inspo.formatValue
 import io.github.danielhrds.inspo.textOf
 import io.github.danielhrds.inspo.valuesText
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.em
+import androidx.compose.foundation.layout.heightIn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -111,16 +123,6 @@ private fun displayName(context: Context, uri: Uri): String = (
         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         ?: uri.lastPathSegment?.substringAfterLast('/')
     )?.substringBeforeLast('.') ?: "photo"
-
-val Sliders = ImageVector.Builder("sliders", 24.dp, 24.dp, 24f, 24f).apply {
-    addPath(
-        androidx.compose.ui.graphics.vector.addPathNodes(
-            "M4 7h10M18 7h2M4 17h4M12 17h8M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM10 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4z",
-        ),
-        stroke = androidx.compose.ui.graphics.SolidColor(Color.Black), strokeLineWidth = 2f,
-        strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
-    )
-}.build()
 
 @Composable
 fun Editor(
@@ -301,7 +303,7 @@ fun Editor(
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(Palette.canvas)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            Header(name, edit.preset.name, edit.hasManual, onBack, { ui.panel = Panel.Presets }, ::export, !busy && full)
+            Header(edit.preset.name, edit.active.count { it.enabled }, edit.hasManual, onBack, { ui.panel = Panel.Presets }, ::export, !busy && full)
             Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned {
                 val p = it.positionInRoot()
                 slot = IntRect(p.x.roundToInt(), p.y.roundToInt(), p.x.roundToInt() + it.size.width, p.y.roundToInt() + it.size.height)
@@ -370,52 +372,49 @@ fun Editor(
 
 @Composable
 private fun Header(
-    name: String,
     preset: String,
+    sets: Int,
     unsaved: Boolean,
     onBack: () -> Unit,
     onPreset: () -> Unit,
     onExport: () -> Unit,
     exportEnabled: Boolean,
 ) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { RoundIcon(Icons.back, "Voltar à galeria", onBack) }
-        Column(Modifier.widthIn(max = 180.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Txt(name, Ty.labelStrong, maxLines = 1)
-            Row(
-                Modifier.height(26.dp).clip(RoundedCornerShape(13.dp)).tap("Trocar o preset", onClick = onPreset).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
+    // back and export at the ends, the preset centred on the bar as the screen's title
+    Box(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 12.dp)) {
+        RoundIcon(Icons.back, "Voltar à galeria", onBack, Modifier.align(Alignment.CenterStart), background = Color.Transparent)
+        Column(
+            Modifier.align(Alignment.Center).widthIn(max = 160.dp).clip(RoundedCornerShape(12.dp))
+                .tap("Trocar o preset e os sets", onClick = onPreset).padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (unsaved) Dot(Palette.accent, 6.dp)
-                Txt(preset, Ty.section, color = Palette.accent, maxLines = 1)
-                Icon(Icons.down, Palette.accent, size = 12.dp)
+                Txt(preset, Ty.labelStrong.copy(fontSize = 15.sp, lineHeight = 20.sp), Modifier.weight(1f, fill = false), maxLines = 1)
+                Icon(Icons.down, Palette.muted, size = 14.dp)
             }
+            if (sets > 0) Txt("+ $sets ${if (sets == 1) "set" else "sets"}", Ty.tag, color = Palette.accentDeep, maxLines = 1)
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { PrimaryButton("Exportar", onExport, enabled = exportEnabled) }
-    }
-}
-
-@Composable
-private fun CircleAction(icon: ImageVector, description: String, onClick: () -> Unit, selected: Boolean, tinted: Boolean = false, badge: Int = 0) {
-    Box {
-        RoundIcon(
-            icon, description, onClick,
-            background = if (selected) Palette.accent else if (tinted) Palette.accentSoft else Palette.canvas,
-            tint = if (selected) Color.White else if (tinted) Palette.accentDeep else Palette.ink,
-        )
-        if (badge > 0) Box(
-            Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).size(20.dp).clip(CircleShape)
-                .background(Palette.surface).padding(2.dp).clip(CircleShape).background(Palette.accent),
-            contentAlignment = Alignment.Center,
-        ) { Txt("$badge", Ty.tag, color = Color.White) }
+        PrimaryButton("Exportar", onExport, Modifier.align(Alignment.CenterEnd), enabled = exportEnabled, height = 40.dp)
     }
 }
 
 /** The advanced panel's groups: the core's stages, each with its controls. */
 private val STAGE_KEYS = STAGES.map { (stage, title) -> title to Specs.all.filter { it.stage == stage }.map { it.key } }
 
-private val CardLabel get() = Ty.label.copy(fontSize = 13.sp, lineHeight = 16.sp, color = Palette.ink)
+/** The basic sections, then the advanced panel as one more tab. */
+private val TABS = SECTIONS.map { it.first } + "Tudo"
+
+/** A drag shorter than this is a nudge: the panel stays as it is. */
+private const val COLLAPSE_AFTER_MS = 180L
+
+/** After a release the panel waits this long before coming back, so quick nudges in a row don't make it blink. */
+private const val EXPAND_AFTER_MS = 350L
+
+/** The list's height in the basic panel; the advanced one gives the stage chips their room out of it. */
+private val LIST_HEIGHT = 250.dp
+private val CHIPS_HEIGHT = 36.dp
+private val GAP = 14.dp
 
 /** Scrolls so the item sits in the middle of the row, as far as the ends allow. */
 private suspend fun LazyListState.center(index: Int) {
@@ -427,46 +426,118 @@ private suspend fun LazyListState.center(index: Int) {
 }
 
 /**
- * One control at a time: the section tabs (basic) or stage chips (advanced), a row of cards
- * with each control's name and value, and the picked control's slider.
+ * The section tabs, with "Tudo" for every control of the engine by stage, over a list of the
+ * section's controls. While a finger drags one control, the panel keeps only that control, so
+ * the photo gets the room.
  */
 @Composable
 private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, onDrag: (Boolean) -> Unit) {
-    val activeSets = edit.active.count { it.enabled }
-    val groups = if (ui.advanced) STAGE_KEYS else SECTIONS
-    val group = groups.indexOfFirst { ui.selected in it.second }.coerceAtLeast(0)
-    // a control the basic panel lacks stays picked for when the advanced one comes back
-    val selected = groups[group].second.let { if (ui.selected in it) ui.selected else it.first() }
+    var held by remember { mutableStateOf<String?>(null) }
+    var collapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(held) {
+        if (held != null) { delay(COLLAPSE_AFTER_MS); collapsed = true } else { delay(EXPAND_AFTER_MS); collapsed = false }
+    }
+    val drag: (String, Boolean) -> Unit = { key, on -> held = if (on) key else null; onDrag(on) }
+    val only = if (collapsed) held else null
+    val tab = if (ui.advanced) SECTIONS.size else SECTIONS.indexOfFirst { ui.selected in it.second }.coerceAtLeast(0)
+    val scroll = rememberScrollState()
+    // the list shrinks to one control while collapsed; its place in the list comes back after
+    var kept by remember { mutableIntStateOf(0) }
+    LaunchedEffect(only) { if (only != null) kept = scroll.value else scroll.scrollTo(kept) }
+    LaunchedEffect(tab) { scroll.scrollTo(0) }
     Column(
         Modifier.fillMaxWidth()
             .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), ambientColor = Palette.shadow)
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Palette.surface)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(top = 8.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(top = if (only != null) 8.dp else 14.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(GAP),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircleAction(Icons.layers, "Sets: $activeSets ativos", { ui.panel = Panel.Sets }, false, tinted = activeSets > 0, badge = activeSets)
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                if (ui.advanced) Txt("Todos os controles", Ty.heading, maxLines = 1)
-                else Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.handle))
+        if (only == null) Segmented(
+            TABS, tab,
+            { i -> if (i == SECTIONS.size) ui.advanced = true else { ui.advanced = false; ui.selected = SECTIONS[i].second.first() } },
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp), height = 40.dp,
+        )
+        if (ui.advanced) AdvancedList(edit, ui, scroll, only, drag)
+        else {
+            val (title, keys) = SECTIONS[tab]
+            Column(
+                Modifier.fillMaxWidth().then(if (only == null) Modifier.height(LIST_HEIGHT) else Modifier).verticalScroll(scroll),
+            ) {
+                if (only == null && title == "Filme" && films.isNotEmpty()) FilmChips(films, edit)
+                for (key in keys) key(key) {
+                    val shown = only == null || only == key || padFor(key)?.across == only
+                    if (shown) {
+                        if (only == null) SUBGROUPS[key]?.let { SubTitle(it) }
+                        ControlItem(key, edit, ui, drag)
+                    }
+                }
             }
-            CircleAction(Sliders, if (ui.advanced) "Voltar aos controles básicos" else "Avançado: todos os controles do motor",
-                { ui.advanced = !ui.advanced }, ui.advanced)
         }
-        if (ui.advanced) StageChips(groups.map { it.first }, group) { ui.selected = groups[it].second.first() }
-        else Segmented(groups.map { it.first }, group, { ui.selected = groups[it].second.first() },
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp), height = 40.dp)
-        if (!ui.advanced && groups[group].first == "Filme" && films.isNotEmpty()) FilmChips(films, edit)
-        ControlStrip(
-            if (ui.advanced) groups else listOf(groups[group]), selected, edit,
-            onInfo = { ui.panelKey = it; ui.panel = Panel.Info },
-        ) { ui.selected = it }
-        Box(Modifier.padding(horizontal = 18.dp)) {
-            val pad = padFor(selected)
-            if (pad != null) PadRow(pad, selected, edit, ui, onDrag)
-            else SliderRow(selected, edit, ui, onDrag, reserveNote = ui.advanced)
+    }
+}
+
+/** Every control by stage; the chips jump to a stage and follow the scroll. */
+@Composable
+private fun AdvancedList(edit: EditState, ui: EditorUi, scroll: ScrollState, only: String?, drag: (String, Boolean) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val tops = remember { mutableStateMapOf<Int, Int>() }
+    val current by remember { derivedStateOf { tops.entries.filter { it.value <= scroll.value + 4 }.maxByOrNull { it.value }?.key ?: 0 } }
+    if (only == null) StageChips(STAGE_KEYS.map { it.first }, current) { i -> tops[i]?.let { scope.launch { scroll.animateScrollTo(it) } } }
+    Column(
+        Modifier.fillMaxWidth()
+            .then(if (only == null) Modifier.height(LIST_HEIGHT - CHIPS_HEIGHT - GAP) else Modifier)
+            .verticalScroll(scroll),
+    ) {
+        STAGE_KEYS.forEachIndexed { i, (title, keys) ->
+            if (only == null) SubTitle(title, Modifier.onPlaced { tops[i] = it.positionInParent().y.roundToInt() })
+            for (key in keys) key(key) {
+                val pad = padFor(key)
+                // a pad shows once, at its first control
+                if (pad == null || pad.across == key) {
+                    if (only == null || only == key) ControlItem(key, edit, ui, drag)
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SubTitle(text: String, modifier: Modifier = Modifier) {
+    Txt(
+        text.uppercase(), Ty.tag.copy(letterSpacing = 0.05.em), modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 2.dp),
+        color = Palette.muted, maxLines = 1,
+    )
+}
+
+@Composable
+private fun StageChips(titles: List<String>, current: Int, onPick: (Int) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(current) { state.center(current) }
+    LazyRow(
+        Modifier.height(CHIPS_HEIGHT),
+        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(titles) { i, title ->
+            val on = i == current
+            Box(
+                Modifier.height(CHIPS_HEIGHT).clip(RoundedCornerShape(18.dp))
+                    .background(if (on) Palette.ink else Palette.canvas)
+                    .clickable(role = Role.Tab) { onPick(i) }.padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(title, Ty.label, color = if (on) Palette.onInk else Palette.inkSoft, maxLines = 1) }
+        }
+    }
+}
+
+/** One control as a list row: a pad for the pairs edited as a colour, a slider or named choices for the rest. */
+@Composable
+private fun ControlItem(key: String, edit: EditState, ui: EditorUi, drag: (String, Boolean) -> Unit) {
+    val pad = padFor(key)
+    when {
+        pad == null -> SliderItem(key, edit, ui, drag)
+        pad.across == key -> PadItem(pad, edit, ui, drag)
     }
 }
 
@@ -516,82 +587,6 @@ private fun filmLabel(film: String?): String {
     return (if (film.startsWith("fujifilm_")) "Fuji " else "") + words.joinToString(" ")
 }
 
-@Composable
-private fun StageChips(titles: List<String>, current: Int, onPick: (Int) -> Unit) {
-    val state = rememberLazyListState()
-    LaunchedEffect(current) { state.center(current) }
-    LazyRow(
-        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        itemsIndexed(titles) { i, title ->
-            val on = i == current
-            Box(
-                Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
-                    .background(if (on) Palette.accentSoft else Color.Transparent)
-                    .clickable(role = Role.Tab) { onPick(i) }.padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) { Txt(title, Ty.section, color = if (on) Palette.accentDeep else Palette.muted, maxLines = 1) }
-        }
-    }
-}
-
-/** Cards of the same size for every control; names take up to two lines and are never cut. */
-@Composable
-private fun ControlStrip(
-    groups: List<Pair<String, List<String>>>,
-    selected: String,
-    edit: EditState,
-    onInfo: (String) -> Unit,
-    onPick: (String) -> Unit,
-) {
-    val keys = groups.flatMap { it.second }
-    val firsts = groups.drop(1).map { it.second.first() }.toSet()
-    val state = rememberLazyListState()
-    LaunchedEffect(selected, keys) { state.center(keys.indexOf(selected)) }
-    val shape = RoundedCornerShape(14.dp)
-    LazyRow(
-        state = state, contentPadding = PaddingValues(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items(keys, key = { it }) { key ->
-            val b = edit.breakdown(key)
-            val on = key == selected
-            val changed = b.sets.isNotEmpty() || kotlin.math.abs(b.manual) > 1e-6f
-            Column(
-                Modifier.padding(start = if (key in firsts) 12.dp else 0.dp).width(118.dp).clip(shape)
-                    .background(if (on) Palette.picked else Palette.surface)
-                    .border(if (on) 1.5.dp else 1.dp, if (on) Palette.accent else Palette.line, shape)
-                    .clickable(role = Role.Tab, onClickLabel = textOf(key).label) { onPick(key) }
-                    .padding(start = 10.dp, top = 9.dp),
-            ) {
-                // the exposure card also tells what the automatic exposure did, on the name's second line
-                val auto = if (key == "exposure_ev") AutoExposure.value else null
-                val label = buildAnnotatedString {
-                    append(textOf(key).label)
-                    if (auto != null) withStyle(SpanStyle(fontSize = 12.sp, color = Palette.muted)) {
-                        append("\n" + AutoExposure.label())
-                    }
-                }
-                BasicText(label, Modifier.padding(end = 10.dp), style = CardLabel, minLines = 2, maxLines = 2)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt(
-                        formatValue(Specs[key], b.value), Ty.value, Modifier.weight(1f), maxLines = 1,
-                        color = if (b.clipped) Palette.danger else if (changed) Palette.accent else Palette.muted,
-                    )
-                    // its own target, so the explanation opens without picking the control
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape)
-                            .semantics { contentDescription = "O que ${textOf(key).label} faz" }
-                            .tap { onInfo(key) },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.info, Palette.faint, size = 15.dp) }
-                }
-            }
-        }
-    }
-}
-
 /**
  * Two controls edited together on a pad, as a colour: across from cool to warm, up and down from
  * green to magenta. The pad runs over each control's whole range.
@@ -612,29 +607,17 @@ private fun toPad(key: String, v: Float) = Specs[key].let { (v - it.min) / (it.m
 private fun fromPad(key: String, u: Float) = Specs[key].let { it.min + (u + 1) / 2 * (it.max - it.min) }
 
 @Composable
-private fun PadRow(pad: PadPair, selected: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit) {
+private fun PadItem(pad: PadPair, edit: EditState, ui: EditorUi, drag: (String, Boolean) -> Unit) {
     val (x, y) = pad.keys.map { edit.breakdown(it) }
     val manual = pad.keys.any { kotlin.math.abs(edit.breakdown(it).manual) > 1e-6f }
     val changed = manual || x.sets.isNotEmpty() || y.sets.isNotEmpty()
-    Column {
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp)) {
         Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(pad.title, Ty.labelStrong, maxLines = 1)
-            Box(
-                Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${textOf(selected).label} faz" }
-                    .tap { ui.panelKey = selected; ui.panel = Panel.Info },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.info, Palette.faint, size = 15.dp) }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                if (manual) Box(
-                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual de ${pad.title}" }
-                        .tap { pad.keys.forEach { edit.manual.remove(it) } },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
-            }
+            Txt(pad.title, Ty.label, Modifier.weight(1f).tap("O que ${pad.title} faz") { ui.panelKey = pad.across; ui.panel = Panel.Info }, maxLines = 1)
+            ResetSlot(pad.title, manual) { pad.keys.forEach { edit.manual.remove(it) } }
             Txt(
                 "${pad.acrossName} ${formatValue(Specs[pad.across], x.value)} · ${pad.upDownName} ${formatValue(Specs[pad.upDown], y.value)}",
-                Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = selected; ui.panel = Panel.Origin },
+                Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = pad.across; ui.panel = Panel.Origin },
                 color = if (changed) Palette.accent else Palette.muted, maxLines = 1,
             )
         }
@@ -642,55 +625,66 @@ private fun PadRow(pad: PadPair, selected: String, edit: EditState, ui: EditorUi
             toPad(pad.across, x.value), toPad(pad.upDown, y.value),
             toPad(pad.across, x.base) to toPad(pad.upDown, y.base),
             onChange = { u, v -> edit.setValue(pad.across, fromPad(pad.across, u)); edit.setValue(pad.upDown, fromPad(pad.upDown, v)) },
-            onStart = { onDrag(true) }, onEnd = { onDrag(false) },
+            onStart = { drag(pad.across, true) }, onEnd = { drag(pad.across, false) },
+            // lower than the pad's own default, so the list shows more than the pad
+            modifier = Modifier.height(88.dp),
             description = pad.title,
         )
     }
 }
 
+/** Undoes the manual change of `keys`; the same size whether shown or not, so the value beside it stays put. */
 @Composable
-private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boolean) -> Unit, reserveNote: Boolean) {
+private fun ResetSlot(label: String, manual: Boolean, onReset: () -> Unit) {
+    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        if (manual) Box(
+            Modifier.size(32.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual de $label" }
+                .tap(onClick = onReset),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.reset, Palette.muted, size = 16.dp) }
+    }
+}
+
+/**
+ * Name (opens what it does), the undo and the value (opens where it comes from) on one line,
+ * and the control under them across the whole width.
+ */
+@Composable
+private fun SliderItem(key: String, edit: EditState, ui: EditorUi, drag: (String, Boolean) -> Unit) {
     val spec = Specs[key]
     val text = textOf(key)
     val b = edit.breakdown(key)
     val n = b.sets.size
-    val changed = n > 0 || kotlin.math.abs(b.manual) > 1e-6f
-    Column {
-        // two lines' height, so a long name wrapping does not move the photo
-        Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Txt(text.label, Ty.labelStrong, Modifier.weight(1f, fill = false), maxLines = 2)
-            Box(
-                Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "O que ${text.label} faz" }
-                    .tap { ui.panelKey = key; ui.panel = Panel.Info },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.info, Palette.faint, size = 15.dp) }
-            if (n > 0) Tag(
-                if (n > 1) "$n sets somando" else "1 set",
-                if (n > 1) Palette.warnBg else Palette.accentSoft,
-                if (n > 1) Palette.warnInk else Palette.accentDeep,
-                Modifier.tap { ui.panelKey = key; ui.panel = Panel.Origin },
-            )
+    val manual = kotlin.math.abs(b.manual) > 1e-6f
+    val changed = n > 0 || manual
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 4.dp)) {
+        Row(Modifier.height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).tap("O que ${text.label} faz") { ui.panelKey = key; ui.panel = Panel.Info },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Txt(text.label, Ty.label, Modifier.weight(1f, fill = false), maxLines = 1)
+                // the exposure also tells what the automatic exposure did
+                if (key == "exposure_ev") AutoExposure.label()?.let { Txt(it, Ty.helper, maxLines = 1) }
+                if (n > 0) Tag(
+                    if (n > 1) "$n sets somando" else "1 set",
+                    if (n > 1) Palette.warnBg else Palette.accentSoft,
+                    if (n > 1) Palette.warnInk else Palette.accentDeep,
+                )
             }
-            // a fixed slot, so the value does not shift when the button appears
-            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                if (kotlin.math.abs(b.manual) > 1e-6f) Box(
-                    Modifier.size(30.dp).clip(CircleShape).semantics { contentDescription = "Desfazer o ajuste manual de ${text.label}" }
-                        .tap { edit.manual.remove(key) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.reset, Palette.muted, size = 15.dp) }
-            }
-            Txt(
-                formatValue(spec, b.value) + if (b.clipped) " · no limite" else "",
-                Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = key; ui.panel = Panel.Origin },
-                color = if (b.clipped) Palette.danger else if (changed) Palette.accent else Palette.muted, maxLines = 1,
+            ResetSlot(text.label, manual) { edit.manual.remove(key) }
+            if (key !in CHOICES) Txt(
+                formatValue(spec, b.value) + if (b.clipped) " · no limite" else "", Ty.value,
+                Modifier.widthIn(min = 48.dp).tap("De onde vem o valor") { ui.panelKey = key; ui.panel = Panel.Origin },
+                color = if (b.clipped) Palette.danger else if (changed) Palette.accent else Palette.muted,
+                maxLines = 1, align = TextAlign.End,
             )
         }
         val camera = CameraWhite.value
         if (key == "wb_fixed_kelvin" && b.value <= 0f && camera != null) {
             // switched on at the camera's own white, so the photo does not change at the tap
             val kelvin = camera.first.roundToInt().toFloat()
-            // the slider's height, so the photo above does not move when it appears
             Row(
                 Modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(Palette.canvas)
                     .tap { edit.setValue("wb_fixed_kelvin", kelvin); edit.setValue("wb_fixed_duv", camera.second) }
@@ -704,11 +698,10 @@ private fun SliderRow(key: String, edit: EditState, ui: EditorUi, onDrag: (Boole
         } else if (key in CHOICES) ChoiceChips(CHOICES.getValue(key), b.value) { edit.setValue(key, it) }
         else ValueSlider(
             b.value, spec.min, spec.max, { edit.setValue(key, it) },
-            mark = b.base, onStart = { onDrag(true) }, onEnd = { onDrag(false) },
+            mark = b.base, onStart = { drag(key, true) }, onEnd = { drag(key, false) },
             description = text.label,
         )
-        // the advanced panel keeps this line for every control, so its height stays put
-        if (spec.atOpen || reserveNote) Txt(if (spec.atOpen) "Usado ao abrir a foto: ao soltar, ela é reaberta." else "", Ty.helper, maxLines = 1)
+        if (spec.atOpen) Txt("Usado ao abrir a foto: ao soltar, ela é reaberta.", Ty.helper, maxLines = 1)
     }
 }
 

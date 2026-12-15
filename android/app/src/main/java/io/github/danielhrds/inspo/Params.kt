@@ -62,6 +62,19 @@ val SECTIONS = listOf(
     "Filme" to listOf("halation_amount", "streak_amount", "streak_length", "streak_hue", "streak_color", "couplers_amount", "finish_soften", "grain_amount", "film_format"),
 )
 
+/**
+ * Titles that split a basic section into groups, each placed before the first control of its
+ * group. A control that stands alone, as the exposure, needs none.
+ */
+val SUBGROUPS = mapOf(
+    "finish_shadows" to "Tons",
+    "light_chroma" to "Geral",
+    "finish_shadow_warmth" to "Sombras",
+    "halation_amount" to "Halo e riscos",
+    "couplers_amount" to "Textura",
+    "film_format" to "Negativo",
+)
+
 fun textOf(key: String): ParamText =
     PARAM_TEXT[key]?.let { ParamText(it.label, it.about, it.up, it.down, PARAM_EXAMPLE[key].orEmpty()) }
         ?: ParamText(key, "", "", "")

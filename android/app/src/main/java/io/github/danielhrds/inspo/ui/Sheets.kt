@@ -448,9 +448,22 @@ private fun SetCreatePage(ui: EditorUi, edit: EditState) {
 
 @Composable
 private fun ColumnScope.PresetsContent(ui: EditorUi, edit: EditState, close: () -> Unit) {
-    SheetHeader("Presets", close)
+    SheetHeader("Preset e sets", close)
     val active = edit.active.count { it.enabled }
     val manual = edit.manual.count { abs(it.value) > 1e-6f }
+    // the sets sit on top of the preset, so they are reached from here
+    Row(
+        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(Palette.canvas)
+            .tap("Abrir os sets") { ui.panel = Panel.Sets }.padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.layers, Palette.ink, size = 18.dp)
+        Txt("Sets", Ty.labelStrong, Modifier.weight(1f))
+        Txt(if (active == 0) "nenhum ativo" else "$active ${if (active == 1) "ativo" else "ativos"}", Ty.value,
+            color = if (active > 0) Palette.accent else Palette.muted)
+        Icon(Icons.next, Palette.muted, size = 16.dp)
+    }
     Row(
         Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp)).background(Palette.picked)
             .border(1.5.dp, Palette.accentMid, RoundedCornerShape(14.dp))
