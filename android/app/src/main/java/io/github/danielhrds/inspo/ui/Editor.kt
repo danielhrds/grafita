@@ -1,5 +1,6 @@
 package io.github.danielhrds.inspo.ui
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import android.content.Context
@@ -266,6 +267,20 @@ fun Editor(
             shot
         }.getOrNull()?.also { compare = compare + (v to it) }
     }
+    // A part of the edited photo at the resolution a zoom shows it at; `area` is within the crop.
+    suspend fun detail(area: Rect, width: Int): PhotoDetail? = runCatching {
+        val c = edit.crop
+        engine.detail(
+            edit.values(),
+            c.left + area.left * c.width, c.top + area.top * c.height,
+            c.left + area.right * c.width, c.top + area.bottom * c.height, width,
+        )?.let { d ->
+            PhotoDetail(
+                d.bitmap.asImageBitmap(),
+                Rect((d.left - c.left) / c.width, (d.top - c.top) / c.height, (d.right - c.left) / c.width, (d.bottom - c.top) / c.height),
+            )
+        }
+    }.getOrNull()
     var shownVersion by remember { mutableStateOf(Version.Edited) }
     var versionBmp by remember { mutableStateOf<Bitmap?>(null) }
     var loadingVersion by remember { mutableStateOf(false) }
@@ -331,16 +346,15 @@ fun Editor(
             val bmp = versionBmp ?: frame?.bmp
             if (bmp != null) {
                 val painter = croppedPainter(bmp, frame?.n ?: 0, edit.crop)
-                // fill the slot whatever the bitmap's size, so the smaller frames rendered while a slider moves aren't shown smaller
-                Image(
-                    painter, "Prévia da foto",
-                    Modifier.aspectRatio(painter.intrinsicSize.width / painter.intrinsicSize.height)
-                        .zoomable(zoom).clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
+                // fills the slot whatever the bitmap's size, so the smaller frames rendered while a slider moves aren't shown smaller
+                ZoomablePhoto(
+                    painter, "Prévia da foto", zoom,
+                    key = frame?.n to edit.crop, render = if (versionBmp == null && full) ::detail else null,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
                         detectTapGestures {
                             if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
                         }
                     },
-                    contentScale = ContentScale.Fit,
                 )
             }
             if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
@@ -363,6 +377,7 @@ fun Editor(
 
         if (ui.fullscreen) Fullscreen(
             bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0, crop = edit.crop,
+            detail = if (versionBmp == null && full) ::detail else null,
             onCrop = { ui.cropping = true },
             version = shownVersion, holding = holding, loading = loadingVersion,
             onVersion = { shownVersion = it }, onHold = { holding = it },
@@ -781,6 +796,8 @@ private fun Fullscreen(
     bmp: Bitmap?,
     n: Int,
     crop: Crop,
+    /** renders a part of the edited photo in detail for a zoom; null when another version is shown */
+    detail: (suspend (Rect, Int) -> PhotoDetail?)?,
     onCrop: () -> Unit,
     version: Version,
     holding: Boolean,
@@ -828,7 +845,8 @@ private fun Fullscreen(
             contentAlignment = Alignment.Center,
         ) {
             if (bmp != null) {
-                Image(croppedPainter(bmp, n, crop), "Foto", Modifier.fillMaxWidth().zoomable(zoom), contentScale = ContentScale.Fit)
+                ZoomablePhoto(croppedPainter(bmp, n, crop), "Foto", zoom, key = n to crop,
+                    render = if (shown == Version.Edited) detail else null)
             }
         }
         // tools that act on the whole photo, apart from it; the way back to the controls at the end

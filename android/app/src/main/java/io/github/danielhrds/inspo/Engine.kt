@@ -13,6 +13,8 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.sqrt
 
 /**
@@ -250,6 +252,39 @@ class Engine(private val context: Context) {
         return (maxOf(w, h) * sqrt(fit / px)).toInt() to BAND_BUDGET
     }
 
+    /** A part of the frame rendered for a zoomed view, and where it is, from 0 to 1 of the whole frame. */
+    class Detail(val bitmap: Bitmap, val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+    /**
+     * Renders the part of the frame from (`left`, `top`) to (`right`, `bottom`), each from 0 to
+     * 1, as the export would, with about `width` pixels across: at full size when that many or
+     * more are needed, otherwise from the frame reduced to fit. Null while the photo is still
+     * opening.
+     */
+    suspend fun detail(params: Map<String, Float>, left: Float, top: Float, right: Float, bottom: Float, width: Int): Detail? =
+        withContext(thread) {
+            val (fw, fh) = exportSize(0)
+            val across = width / (right - left).coerceAtLeast(1e-3f)
+            val long = if (across >= fw) 0 else (maxOf(fw, fh) * across / fw).toInt().coerceAtLeast(1)
+            val (w, h) = exportSize(long)
+            val x0 = floor(left * w).toInt().coerceIn(0, w - 1)
+            val y0 = floor(top * h).toInt().coerceIn(0, h - 1)
+            val x1 = ceil(right * w).toInt().coerceIn(x0 + 1, w)
+            val y1 = ceil(bottom * h).toInt().coerceIn(y0 + 1, h)
+            val bmp = Bitmap.createBitmap(x1 - x0, y1 - y0, Bitmap.Config.ARGB_8888)
+            val (pb, pn) = utf8(overrides(params))
+            val t = System.nanoTime()
+            val us = Native.export(handle, pb, pn, bmp, long, x0, y0, DETAIL_BAND_BUDGET)
+            if (us < 0) {
+                bmp.recycle()
+                return@withContext null
+            }
+            android.util.Log.i(
+                "inspo", "detail %d x %d of %d x %d: %.2f s".format(x1 - x0, y1 - y0, w, h, (System.nanoTime() - t) / 1e9),
+            )
+            Detail(bmp, x0.toFloat() / w, y0.toFloat() / h, x1.toFloat() / w, y1.toFloat() / h)
+        }
+
     /** Width and height of a full-size export. */
     suspend fun fullSize(): Pair<Int, Int> = withContext(thread) { Native.size(handle, 2) to Native.size(handle, 3) }
 
@@ -333,6 +368,8 @@ class Engine(private val context: Context) {
         /** Most memory for the band: on the S25 a 200 MP render takes 20-22 s with 1 GB, 16-18 s
          *  with 1.5 to 2.5 GB. */
         const val BAND_BUDGET_MAX = 2L shl 30
+        /** Band memory for a zoomed detail, kept small since the editor holds its frames meanwhile. */
+        const val DETAIL_BAND_BUDGET = 384L shl 20
         /** What an export keeps for the whole frame, per pixel: the reduced halation, highlight
          *  and grain fields come to about 1 byte. */
         const val FRAME_BYTES_PER_PIXEL = 2.0
