@@ -1,5 +1,7 @@
 package io.github.danielhrds.inspo.ui
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -445,13 +447,23 @@ private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, onD
     LaunchedEffect(held) {
         if (held != null) { delay(COLLAPSE_AFTER_MS); collapsed = true } else { delay(EXPAND_AFTER_MS); collapsed = false }
     }
-    val drag: (String, Boolean) -> Unit = { key, on -> held = if (on) key else null; onDrag(on) }
+    val scroll = rememberScrollState()
+    // the list shrinks to one control while collapsed, which scrolls it to the top; where it
+    // was is taken when the drag starts, before that, and comes back after
+    var kept by remember { mutableIntStateOf(0) }
+    val drag: (String, Boolean) -> Unit = { key, on ->
+        if (on && held == null && !collapsed) kept = scroll.value
+        held = if (on) key else null
+        onDrag(on)
+    }
     val only = if (collapsed) held else null
     val tab = if (ui.advanced) SECTIONS.size else SECTIONS.indexOfFirst { ui.selected in it.second }.coerceAtLeast(0)
-    val scroll = rememberScrollState()
-    // the list shrinks to one control while collapsed; its place in the list comes back after
-    var kept by remember { mutableIntStateOf(0) }
-    LaunchedEffect(only) { if (only != null) kept = scroll.value else scroll.scrollTo(kept) }
+    LaunchedEffect(only) {
+        if (only != null) return@LaunchedEffect
+        // the whole list has to be laid out again before it can scroll that far
+        withTimeoutOrNull(500) { snapshotFlow { scroll.maxValue }.first { it >= kept } }
+        scroll.scrollTo(kept)
+    }
     LaunchedEffect(tab) { scroll.scrollTo(0) }
     Column(
         Modifier.fillMaxWidth()
@@ -544,6 +556,8 @@ private fun StageChips(titles: List<String>, current: Int, onPick: (Int) -> Unit
 private fun ControlItem(key: String, edit: EditState, ui: EditorUi, drag: (String, Boolean) -> Unit) {
     val pad = padFor(key)
     when {
+        key == WHEEL_HUE -> WheelItem(edit, ui, drag)
+        key == WHEEL_STRENGTH -> Unit
         pad == null -> SliderItem(key, edit, ui, drag)
         pad.across == key -> PadItem(pad, edit, ui, drag)
     }
@@ -637,6 +651,38 @@ private fun PadItem(pad: PadPair, edit: EditState, ui: EditorUi, drag: (String, 
             // lower than the pad's own default, so the list shows more than the pad
             modifier = Modifier.height(88.dp),
             description = pad.title,
+        )
+    }
+}
+
+/** The streak colour, hue and strength, on one wheel. */
+private const val WHEEL_HUE = "streak_hue"
+private const val WHEEL_STRENGTH = "streak_color"
+
+@Composable
+private fun WheelItem(edit: EditState, ui: EditorUi, drag: (String, Boolean) -> Unit) {
+    val hue = edit.breakdown(WHEEL_HUE)
+    val strength = edit.breakdown(WHEEL_STRENGTH)
+    val keys = listOf(WHEEL_HUE, WHEEL_STRENGTH)
+    val manual = keys.any { kotlin.math.abs(edit.breakdown(it).manual) > 1e-6f }
+    val changed = manual || hue.sets.isNotEmpty() || strength.sets.isNotEmpty()
+    val title = textOf(WHEEL_HUE).label
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp)) {
+        Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(title, Ty.label, Modifier.weight(1f).tap("O que $title faz") { ui.panelKey = WHEEL_HUE; ui.panel = Panel.Info }, maxLines = 1)
+            ResetSlot(title, manual) { keys.forEach { edit.manual.remove(it) } }
+            Txt(
+                "${formatValue(Specs[WHEEL_HUE], hue.value)} · Força ${formatValue(Specs[WHEEL_STRENGTH], strength.value)}",
+                Ty.value, Modifier.tap("De onde vem o valor") { ui.panelKey = WHEEL_HUE; ui.panel = Panel.Origin },
+                color = if (changed) Palette.accent else Palette.muted, maxLines = 1,
+            )
+        }
+        ColorWheel(
+            hue.value, strength.value, hue.base to strength.base,
+            onChange = { h, st -> edit.setValue(WHEEL_HUE, h); edit.setValue(WHEEL_STRENGTH, st) },
+            onStart = { drag(WHEEL_HUE, true) }, onEnd = { drag(WHEEL_HUE, false) },
+            description = title,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
         )
     }
 }
