@@ -1,5 +1,16 @@
-*.dng
-*.DNG
+# Photos, renders and film tables stay out; add a chosen example with `git add -f`.
+*.[dD][nN][gG]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[hH][eE][iI][cC]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[wW][eE][bB][pP]
+*.npy
+*.npz
+*.ilut
+*.cube
 
 .venv/
 __pycache__/
