@@ -11,6 +11,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,7 +60,14 @@ fun openInGallery(context: Context, uri: Uri) {
 }
 
 @Composable
-fun Viewer(photo: Photo, store: LookStore, onClose: () -> Unit) {
+fun Viewer(
+    photo: Photo,
+    store: LookStore,
+    /** the DNG an export was made from, found by its name; null when it is not on the phone */
+    source: (String) -> Uri?,
+    onReedit: (Uri, RenderSettings) -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val zoom = remember(photo.uri) { ZoomState() }
     BackHandler { if (zoom.zoomed) zoom.reset() else onClose() }
@@ -118,15 +126,21 @@ fun Viewer(photo: Photo, store: LookStore, onClose: () -> Unit) {
         ) {
             Txt("Ajustes desta foto", Ty.labelStrong)
             Txt(summary(s), Ty.helper, color = Palette.muted)
+            val raw = remember(s) { s.source.takeIf { it.isNotEmpty() }?.let(source) }
             val done = saved
-            if (done == null) PrimaryButton("Salvar como preset", {
-                val taken = store.presets().map { it.name }.toSet()
-                val base = s.source.ifEmpty { photo.name.substringBeforeLast('.') }
-                val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { it !in taken }
-                store.savePreset(name, s.values)
-                saved = name
-            }, Modifier.fillMaxWidth())
-            else Txt("Salvo como o preset \"$done\".", Ty.body)
+            if (done != null) Txt("Salvo como o preset \"$done\".", Ty.body)
+            if (raw == null) Txt("O DNG desta foto não está no celular, então ela não pode ser editada de novo.", Ty.helper,
+                color = Palette.muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (done == null) GhostButton("Salvar como preset", {
+                    val taken = store.presets().map { it.name }.toSet()
+                    val base = s.source.ifEmpty { photo.name.substringBeforeLast('.') }
+                    val name = generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base $it" }.first { it !in taken }
+                    store.savePreset(name, s.values)
+                    saved = name
+                }, Modifier.weight(1f).border(1.dp, Palette.line, RoundedCornerShape(22.dp)))
+                if (raw != null) PrimaryButton("Editar de novo", { onReedit(raw, s) }, Modifier.weight(1f))
+            }
         }
     }
 }

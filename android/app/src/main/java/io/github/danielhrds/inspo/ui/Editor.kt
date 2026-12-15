@@ -78,6 +78,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import io.github.danielhrds.inspo.BENCHMARK_MOVES
+import io.github.danielhrds.inspo.RenderSettings
 import io.github.danielhrds.inspo.AutoExposure
 import io.github.danielhrds.inspo.CHOICES
 import io.github.danielhrds.inspo.CameraWhite
@@ -130,6 +131,8 @@ fun Editor(
     store: LookStore,
     uri: Uri,
     benchmark: Boolean,
+    /** an export's recorded edit to start from, instead of the preset alone */
+    restore: RenderSettings?,
     onBack: () -> Unit,
     onExported: () -> Unit,
 ) {
@@ -164,10 +167,15 @@ fun Editor(
     // a new photo starts from the preset and the active sets, without manual changes
     LaunchedEffect(uri) {
         busy = true
-        edit.manual.clear()
-        edit.crop = Crop.FULL
-        edit.cropRatio = 0
-        edit.cropFlipped = false
+        if (restore != null) {
+            edit.restore(restore, ui.presets, ui.sets)
+            store.currentPreset = edit.preset.name
+        } else {
+            edit.manual.clear()
+            edit.crop = Crop.FULL
+            edit.cropRatio = 0
+            edit.cropFlipped = false
+        }
         val t = System.nanoTime()
         try {
             openWith(edit.values(), quick = true)

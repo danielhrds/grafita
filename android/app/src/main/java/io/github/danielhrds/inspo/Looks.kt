@@ -180,6 +180,29 @@ class EditState(preset: Preset) {
         active.joinToString("\n") { "set ${it.set.id} ${it.amount} ${it.enabled}" } +
             only.entries.joinToString("") { "\nonly ${it.key} ${it.value}" }
 
+    /**
+     * The edit an export recorded: its preset, sets, manual changes, crop and film. A preset or
+     * set changed or deleted since then is made up for with manual changes, so every value comes
+     * back as it was exported.
+     */
+    fun restore(s: RenderSettings, presets: List<Preset>, sets: List<LookSet>) {
+        presets.firstOrNull { it.name == s.preset }?.let { preset = it }
+        active.clear()
+        only.clear()
+        for ((id, amount, on) in s.sets) sets.firstOrNull { it.id == id }?.let { active.add(ActiveSet(it, amount, on)) }
+        manual.clear()
+        s.manual.forEach { (k, v) -> if (Specs.all.any { it.key == k }) manual[k] = v }
+        crop = s.crop
+        cropRatio = 0
+        cropFlipped = false
+        film = s.film.ifEmpty { null }
+        for ((k, v) in s.values) {
+            if (Specs.all.none { it.key == k }) continue
+            val gap = v - value(k)
+            if (abs(gap) > 1e-5f) manual[k] = (manual[k] ?: 0f) + gap
+        }
+    }
+
     fun restoreLayers(text: String, sets: List<LookSet>) {
         active.clear()
         only.clear()

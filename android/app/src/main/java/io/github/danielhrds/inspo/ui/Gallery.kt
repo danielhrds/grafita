@@ -1,6 +1,7 @@
 package io.github.danielhrds.inspo.ui
 
 import io.github.danielhrds.inspo.LookStore
+import io.github.danielhrds.inspo.RenderSettings
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -124,7 +125,13 @@ class GalleryState {
 }
 
 @Composable
-fun Gallery(state: GalleryState, store: LookStore, onOpen: (Uri) -> Unit, refresh: Int) {
+fun Gallery(
+    state: GalleryState,
+    store: LookStore,
+    onOpen: (Uri) -> Unit,
+    onReedit: (Uri, RenderSettings) -> Unit,
+    refresh: Int,
+) {
     val context = LocalContext.current
     var tab by state::tab
     var viewing by remember { mutableStateOf<Photo?>(null) }
@@ -228,6 +235,12 @@ fun Gallery(state: GalleryState, store: LookStore, onOpen: (Uri) -> Unit, refres
             Icon(Icons.plus, Color.White)
             Txt("Abrir DNG", Ty.labelStrong, color = Color.White)
         }
-        viewing?.let { Viewer(it, store) { viewing = null } }
+        viewing?.let {
+            Viewer(
+                it, store,
+                source = { name -> raws.firstOrNull { p -> p.name.substringBeforeLast('.') == name }?.uri },
+                onReedit = { uri, settings -> viewing = null; onReedit(uri, settings) },
+            ) { viewing = null }
+        }
     }
 }

@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
     /** the photo being edited; null shows the gallery */
     private val photo = mutableStateOf<Uri?>(null)
     private val benchmark = mutableStateOf(false)
+    /** the recorded edit of an export reopened from its DNG */
+    private val restore = mutableStateOf<RenderSettings?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,9 +66,14 @@ class MainActivity : ComponentActivity() {
                 val gallery = remember { GalleryState() }
                 val uri by photo
                 val current = uri
-                if (current == null) Gallery(gallery, store, onOpen = { benchmark.value = false; photo.value = it }, refresh = exported)
+                if (current == null) Gallery(
+                    gallery, store,
+                    onOpen = { benchmark.value = false; restore.value = null; photo.value = it },
+                    onReedit = { uri, settings -> benchmark.value = false; restore.value = settings; photo.value = uri },
+                    refresh = exported,
+                )
                 else Editor(
-                    engine, store, current, benchmark.value,
+                    engine, store, current, benchmark.value, restore.value,
                     onBack = { photo.value = null },
                     onExported = { exported++ },
                 )
@@ -77,7 +84,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         benchmark.value = intent.getBooleanExtra(EXTRA_BENCHMARK, false)
-        sharedUri(intent)?.let { photo.value = it }
+        sharedUri(intent)?.let { restore.value = null; photo.value = it }
     }
 
     /** A DNG opened from another app (Open with, Share). */
