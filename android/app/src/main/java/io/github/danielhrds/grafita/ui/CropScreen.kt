@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -130,38 +131,25 @@ fun CropScreen(
             }
         }
 
-        BoxWithConstraints(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             if (bmp == null) return@BoxWithConstraints
             val density = LocalDensity.current
             val boxW = with(density) { maxWidth.toPx() }
             val boxH = with(density) { maxHeight.toPx() }
-            val scale = min(boxW / bmp.width, boxH / bmp.height)
+            val padX = with(density) { 28.dp.toPx() }
+            val padY = with(density) { 20.dp.toPx() }
+            val scale = min((boxW - 2 * padX) / bmp.width, (boxH - 2 * padY) / bmp.height)
             val imgW = bmp.width * scale
             val imgH = bmp.height * scale
+            // where the photo sits in the box
+            val ox = (boxW - imgW) / 2
+            val oy = (boxH - imgH) / 2
             val image = remember(bmp, n) { bmp.asImageBitmap() }
             val reach = with(density) { 28.dp.toPx() }
             Box(Modifier.size(with(density) { imgW.toDp() }, with(density) { imgH.toDp() })) {
                 Image(image, "Foto inteira", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                 Canvas(
-                    Modifier.fillMaxSize().semantics { contentDescription = "Área do corte" }.pointerInput(imgW, imgH) {
-                        var last = Offset.Zero
-                        detectDragGestures(
-                            onDragStart = { p ->
-                                grip = gripAt(crop, p, imgW, imgH, reach)
-                                last = p
-                            },
-                            onDragEnd = { grip = CropGrip.None },
-                            onDragCancel = { grip = CropGrip.None },
-                        ) { change, amount ->
-                            change.consume()
-                            last += amount
-                            crop = if (grip == CropGrip.Move) crop.moved(amount.x / imgW, amount.y / imgH)
-                            else crop.dragged(grip, last.x / imgW, last.y / imgH, shape())
-                        }
-                    },
+                    Modifier.fillMaxSize().semantics { contentDescription = "Área do corte" },
                 ) {
                     val r = Rect(crop.left * size.width, crop.top * size.height, crop.right * size.width, crop.bottom * size.height)
                     // the shade over what the crop leaves out
@@ -189,6 +177,40 @@ fun CropScreen(
                     }
                 }
             }
+            // Touches are taken over the whole box, not just the photo, so a side lying on the
+            // photo's edge can be grabbed from outside it too; the sides are kept from the
+            // system's back gesture, which starts at the screen's edges.
+            Box(
+                Modifier.fillMaxSize()
+                    .systemGestureExclusion {
+                        val t = oy + crop.top * imgH - reach
+                        val b = oy + crop.bottom * imgH + reach
+                        Rect(ox + crop.left * imgW - reach, t, ox + crop.left * imgW + reach, b)
+                    }
+                    .systemGestureExclusion {
+                        val t = oy + crop.top * imgH - reach
+                        val b = oy + crop.bottom * imgH + reach
+                        Rect(ox + crop.right * imgW - reach, t, ox + crop.right * imgW + reach, b)
+                    }
+                    .pointerInput(imgW, imgH, ox, oy) {
+                        var last = Offset.Zero
+                        detectDragGestures(
+                            onDragStart = { at ->
+                                val p = at - Offset(ox, oy)
+                                grip = gripAt(crop, p, imgW, imgH, reach)
+                                last = p
+                            },
+                            onDragEnd = { grip = CropGrip.None },
+                            onDragCancel = { grip = CropGrip.None },
+                        ) { change, amount ->
+                            if (grip == CropGrip.None) return@detectDragGestures
+                            change.consume()
+                            last += amount
+                            crop = if (grip == CropGrip.Move) crop.moved(amount.x / imgW, amount.y / imgH)
+                            else crop.dragged(grip, last.x / imgW, last.y / imgH, shape())
+                        }
+                    },
+            )
         }
 
         val size = full?.let { (w, h) -> crop.pixels(w, h).let { "${it[2]} × ${it[3]} px" } } ?: ""
