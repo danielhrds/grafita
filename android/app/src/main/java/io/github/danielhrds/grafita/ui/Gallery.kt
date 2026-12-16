@@ -67,12 +67,12 @@ private val PT = Locale.forLanguageTag("pt-BR")
 private fun query(context: Context, selection: String, args: Array<String>): List<Photo> {
     val cols = arrayOf(
         MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
-        MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED,
+        MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_MODIFIED,
     )
     val out = mutableListOf<Photo>()
     context.contentResolver.query(
         MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, selection, args,
-        "${MediaStore.Images.Media.DATE_ADDED} DESC",
+        null,
     )?.use { c ->
         while (c.moveToNext()) {
             val id = c.getLong(0)
@@ -81,7 +81,10 @@ private fun query(context: Context, selection: String, args: Array<String>): Lis
                 c.getString(1) ?: "", taken)
         }
     }
-    return out
+    // Newest first by when the photo was taken, which is also how the list is grouped into days.
+    // Without that date, the file's modification time stands in: the date a file was added
+    // changes whenever it is copied or moved.
+    return out.sortedByDescending { it.taken }
 }
 
 fun dngs(context: Context) = query(
