@@ -11,6 +11,7 @@ pub mod grain;
 pub mod halation;
 pub mod highlights;
 pub mod image;
+pub mod jpeg;
 pub mod lights;
 pub mod ljpeg;
 pub mod lut;

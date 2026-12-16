@@ -58,6 +58,8 @@ cargo build --release --target aarch64-linux-android   # needs the Android NDK l
 - `grafita-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]` runs one stage
   (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
 - `grafita-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
+- `grafita-jpeg IN.npy OUT.jpg [QUALITY] [dither]` writes a display-encoded frame as a JPEG with
+  full-resolution colour (`jpeg`), optionally dithered first.
 
 One dependency, `jxl-oxide`, for JPEG XL; everything else, lossless JPEG included, is the
 standard library.
