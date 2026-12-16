@@ -3,9 +3,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from inspo.render.display import display_transform
-from inspo.render.lut import apply_lut, load_lut
-from inspo.render.params import RenderParams
+from grafita.render.display import display_transform
+from grafita.render.lut import apply_lut, load_lut
+from grafita.render.params import RenderParams
 
 EV_MIN, EV_MAX, GREY, N = -8.0, 8.0, 0.18, 17
 

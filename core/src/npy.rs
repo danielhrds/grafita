@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let img = Image::from_vec(3, 2, (0..18).map(|i| i as f32 * 0.5).collect());
-        let p = std::env::temp_dir().join("inspo-core-npy-test.npy");
+        let p = std::env::temp_dir().join("grafita-core-npy-test.npy");
         write(&p, &img).unwrap();
         assert_eq!(read(&p).unwrap(), img);
         std::fs::remove_file(p).unwrap();

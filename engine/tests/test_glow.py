@@ -3,8 +3,8 @@ from dataclasses import replace
 import colour
 import numpy as np
 
-from inspo.render.glow import gaussian_blur, light_spill
-from inspo.render.params import RenderParams
+from grafita.render.glow import gaussian_blur, light_spill
+from grafita.render.params import RenderParams
 
 Y = colour.RGB_COLOURSPACES["sRGB"].matrix_RGB_to_XYZ[1].astype(np.float32)
 

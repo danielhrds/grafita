@@ -1,5 +1,5 @@
 [package]
-name = "inspo-core"
+name = "grafita-core"
 version = "0.1.0"
 edition = "2024"
 description = "Production render core: scene-linear ACEScg to display-encoded RGB"

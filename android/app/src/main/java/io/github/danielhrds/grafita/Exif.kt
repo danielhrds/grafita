@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import android.media.ExifInterface
 import java.io.FileDescriptor
@@ -64,12 +64,12 @@ object Exif {
         dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         dst.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, width.toString())
         dst.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, height.toString())
-        dst.setAttribute(ExifInterface.TAG_SOFTWARE, "inspo")
+        dst.setAttribute(ExifInterface.TAG_SOFTWARE, "grafita")
         dst.setAttribute(ExifInterface.TAG_USER_COMMENT, ASCII_CODE + settings.text(taken(tags)))
         dst.saveAttributes()
     }
 
-    /** The render settings an inspo export carries, or null for any other JPEG. */
+    /** The render settings an grafita export carries, or null for any other JPEG. */
     fun settings(jpeg: FileDescriptor): RenderSettings? =
         ExifInterface(jpeg).getAttribute(ExifInterface.TAG_USER_COMMENT)?.let(RenderSettings::parse)
 
@@ -112,7 +112,7 @@ class RenderSettings(
 ) {
     /** `key=value` fields separated by `; `, ASCII only. */
     fun text(taken: String = this.taken): String = buildList {
-        add("inspo=$VERSION")
+        add("grafita=$VERSION")
         add("source=${enc(source)}")
         if (taken.isNotEmpty()) add("taken=${enc(taken)}")
         add("preset=${enc(preset)}")
@@ -131,7 +131,7 @@ class RenderSettings(
 
         fun parse(text: String): RenderSettings? {
             val fields = text.split("; ").map { it.substringBefore('=') to it.substringAfter('=', "") }
-            if (fields.firstOrNull()?.first != "inspo") return null
+            if (fields.firstOrNull()?.first != "grafita") return null
             val values = mutableMapOf<String, Float>()
             val sets = mutableListOf<Triple<String, Float, Boolean>>()
             val manual = mutableMapOf<String, Float>()

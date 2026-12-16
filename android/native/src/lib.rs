@@ -1,4 +1,4 @@
-//! JNI entry points for `io.github.danielhrds.inspo.Native`. Data crosses the boundary only
+//! JNI entry points for `io.github.danielhrds.grafita.Native`. Data crosses the boundary only
 //! through direct ByteBuffers (file contents, parameter text, RGBA pixels) and primitive values,
 //! so the bridge needs just two JNI functions and no binding crate. Every entry point is called
 //! by the JVM with a valid JNIEnv; handles come from `open` and stay valid until `close`.
@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-use inspo_core::{
+use grafita_core::{
     dng::{self, Metadata},
     image::Image,
     lut::Lut3D,
@@ -140,7 +140,7 @@ fn to_rgba(img: &Image, out: &mut [u8]) -> Result<(), String> {
             n * 4
         ));
     }
-    inspo_core::parallel::for_chunks(&mut out[..n * 4], img.width * 4, |start, o: &mut [u8]| {
+    grafita_core::parallel::for_chunks(&mut out[..n * 4], img.width * 4, |start, o: &mut [u8]| {
         let src = &img.data[start / 4 * 3..];
         for (px, s) in o
             .as_chunks_mut::<4>()
@@ -170,7 +170,7 @@ fn session<'a>(h: i64) -> Result<&'a mut Session, String> {
 /// full image is opened; such a session cannot export, and fails to open (0) where the file has
 /// no reduced image.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_open(
     env: Env,
     _: Obj,
     dng_buf: Obj,
@@ -268,7 +268,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_open(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_close(_: Env, _: Obj, h: i64) {
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_close(_: Env, _: Obj, h: i64) {
     if h != 0 {
         drop(unsafe { Box::from_raw(h as *mut Session) });
     }
@@ -277,7 +277,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_close(_: En
 /// Width (`which` 0) or height (1) of the preview, of the full image (2, 3), or of the preview
 /// shown while a slider moves (4, 5), upright.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_size(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_size(
     _: Env,
     _: Obj,
     h: i64,
@@ -300,7 +300,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_size(
 /// Renders preview `view` (0 at rest, 1 while dragging) with the look plus `key = value`
 /// overrides into RGBA pixels. Returns the time taken in microseconds, or -1.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_render(
     env: Env,
     _: Obj,
     h: i64,
@@ -340,7 +340,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
         s.auto = auto;
         s.timings = format!(
             "view {view}  threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
-            inspo_core::parallel::threads(),
+            grafita_core::parallel::threads(),
             t_params.as_secs_f64() * 1e3,
             ms(t_params, t_frame),
             pipeline::STEPS.get(first).copied().unwrap_or("-"),
@@ -354,7 +354,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_render(
 /// Upright size of an export whose long side is at most `long_side` (0: full size), packed as
 /// width << 32 | height.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_exportSize(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_exportSize(
     _: Env,
     _: Obj,
     h: i64,
@@ -454,7 +454,7 @@ impl Drop for Locked {
 /// (`x`, `y`) and is as large as `bitmap` into `bitmap`. Each band peaks near `budget` bytes.
 /// Returns microseconds, or -1.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_export(
     env: Env,
     _: Obj,
     h: i64,
@@ -527,7 +527,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
         );
         drop(out);
         drop(small);
-        inspo_core::buf::trim();
+        grafita_core::buf::trim();
         Ok(t.elapsed().as_micros() as i64)
     })
 }
@@ -537,7 +537,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_export(
 /// table (3, needs no photo; see `params::specs_text`) or the white the camera estimated, as
 /// `cct duv` (4).
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_text(
     env: Env,
     _: Obj,
     h: i64,
@@ -549,7 +549,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
         let t = match what {
             0 => session(h)?.info.clone(),
             2 => session(h)?.timings.clone(),
-            3 => inspo_core::params::specs_text(),
+            3 => grafita_core::params::specs_text(),
             4 => {
                 let c = scene::camera_to_xyz(&session(h)?.md);
                 format!("{} {}", c.cct, c.duv)
@@ -565,7 +565,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_text(
 
 /// The look's value of a parameter named in `key_buf`, or NaN when unknown.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_get(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_get(
     env: Env,
     _: Obj,
     h: i64,
@@ -580,7 +580,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_get(
 
 /// Replaces the film table of the open photo; the next renders use it. Returns 0, or -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_io_github_danielhrds_inspo_Native_setLut(
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_setLut(
     env: Env,
     _: Obj,
     h: i64,

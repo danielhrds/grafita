@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas

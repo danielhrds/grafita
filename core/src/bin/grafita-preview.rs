@@ -1,9 +1,9 @@
-//! Times the interactive preview: inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]
+//! Times the interactive preview: grafita-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]
 //! Reduces the frame, renders it once, then moves one parameter of each stage back and forth
 //! (as a slider would) and prints the time of each re-render. OUT.npy receives the first render.
 use std::time::Instant;
 
-use inspo_core::{
+use grafita_core::{
     lut::Lut3D,
     npy,
     params::Params,
@@ -17,7 +17,7 @@ fn ms(t: Instant) -> f64 {
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
-        eprintln!("usage: inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]");
+        eprintln!("usage: grafita-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]");
         std::process::exit(2);
     }
     let base = Params::parse(&std::fs::read_to_string(&args[3])?)?;

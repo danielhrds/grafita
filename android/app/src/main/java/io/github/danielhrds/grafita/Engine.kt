@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import android.app.ActivityManager
 import android.content.ContentValues
@@ -109,7 +109,7 @@ class Engine(private val context: Context) {
         val tags = runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")!!.use { Exif.read(it.fileDescriptor) }
         }.getOrElse {
-            android.util.Log.w("inspo", "no EXIF read: $it")
+            android.util.Log.w("grafita", "no EXIF read: $it")
             emptyMap()
         }
         close()
@@ -127,7 +127,7 @@ class Engine(private val context: Context) {
         loadedFilm = film
         pending = if (isReduced) Pending(dng, lookBuf to lookLen, longSide, dragSide) else null
         val white = text(4).split(' ').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 2 }?.let { it[0] to it[1] }
-        android.util.Log.i("inspo", "open: ${text(0)}")
+        android.util.Log.i("grafita", "open: ${text(0)}")
         Opened(Native.size(h, 0), Native.size(h, 1), text(0), white, isReduced)
     }
 
@@ -160,7 +160,7 @@ class Engine(private val context: Context) {
             Native.close(handle)
             install(h)
             pending = null
-            android.util.Log.i("inspo", "open: ${text(0)}")
+            android.util.Log.i("grafita", "open: ${text(0)}")
             true
         }
     }
@@ -208,7 +208,7 @@ class Engine(private val context: Context) {
         bmp.copyPixelsFromBuffer(out)
         out.rewind()
         android.util.Log.d(
-            "inspo", "%s  bitmap %.1f ms".format(text(2), (System.nanoTime() - t) / 1e6),
+            "grafita", "%s  bitmap %.1f ms".format(text(2), (System.nanoTime() - t) / 1e6),
         )
         bmp to us / 1000.0
     }
@@ -280,7 +280,7 @@ class Engine(private val context: Context) {
                 return@withContext null
             }
             android.util.Log.i(
-                "inspo", "detail %d x %d of %d x %d: %.2f s".format(x1 - x0, y1 - y0, w, h, (System.nanoTime() - t) / 1e9),
+                "grafita", "detail %d x %d of %d x %d: %.2f s".format(x1 - x0, y1 - y0, w, h, (System.nanoTime() - t) / 1e9),
             )
             Detail(bmp, x0.toFloat() / w, y0.toFloat() / h, x1.toFloat() / w, y1.toFloat() / h)
         }
@@ -290,7 +290,7 @@ class Engine(private val context: Context) {
 
     /**
      * Renders at full resolution, or reduced when the full render does not fit in memory, cuts
-     * out the crop and saves a JPEG in Pictures/inspo.
+     * out the crop and saves a JPEG in Pictures/grafita.
      */
     suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
         withContext(thread) {
@@ -310,7 +310,7 @@ class Engine(private val context: Context) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/inspo")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/grafita")
                 put(MediaStore.Images.Media.DATE_TAKEN, now.toInstant().toEpochMilli())
                 // hidden from other apps until the metadata is written
                 put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -324,11 +324,11 @@ class Engine(private val context: Context) {
             bmp.recycle()
             runCatching {
                 resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, cw, ch, settings, now) }
-            }.onFailure { android.util.Log.w("inspo", "no EXIF written: $it") }
+            }.onFailure { android.util.Log.w("grafita", "no EXIF written: $it") }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
             android.util.Log.i(
-                "inspo", "export %d x %d (long side %d, band budget %d MB): render %.2f s, JPEG %.2f s, total %.2f s"
+                "grafita", "export %d x %d (long side %d, band budget %d MB): render %.2f s, JPEG %.2f s, total %.2f s"
                     .format(cw, ch, long, band shr 20, us / 1e6, jpeg, (System.nanoTime() - t) / 1e9),
             )
             Exported("$name.jpg", (System.nanoTime() - t) / 1e9, cw, ch, long > 0)

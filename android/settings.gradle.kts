@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "inspo"
+rootProject.name = "grafita"
 include(":app")

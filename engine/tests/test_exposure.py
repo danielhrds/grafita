@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from inspo.render.exposure import anchor_luminance, auto_exposure
-from inspo.render.params import RenderParams
+from grafita.render.exposure import anchor_luminance, auto_exposure
+from grafita.render.params import RenderParams
 
 Y_ROW = np.array([0.0, 1.0, 0.0])  # luminance = green, to keep the arithmetic visible
 

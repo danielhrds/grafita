@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import android.app.Activity
 import android.content.Context
@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import io.github.danielhrds.inspo.R
+import io.github.danielhrds.grafita.R
 
 class Colors(
     val accent: Color,
@@ -209,7 +209,7 @@ class ThemePrefs(context: Context) {
 val LocalThemePrefs = staticCompositionLocalOf<ThemePrefs> { error("no theme prefs") }
 
 @Composable
-fun InspoTheme(prefs: ThemePrefs, content: @Composable () -> Unit) {
+fun GrafitaTheme(prefs: ThemePrefs, content: @Composable () -> Unit) {
     val dark = when (prefs.mode) {
         ThemeMode.System -> isSystemInDarkTheme()
         ThemeMode.Light -> false

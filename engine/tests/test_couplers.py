@@ -3,8 +3,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from inspo.render.couplers import _inhibitor, apply_couplers, load_couplers, spread
-from inspo.render.params import RenderParams
+from grafita.render.couplers import _inhibitor, apply_couplers, load_couplers, spread
+from grafita.render.params import RenderParams
 
 
 @pytest.fixture

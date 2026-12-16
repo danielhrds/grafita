@@ -22,7 +22,7 @@ DEFAULT_PRESET = Path(__file__).resolve().parents[2] / "presets" / "neutral.toml
 
 
 def dataset_root() -> Path:
-    env = os.environ.get("INSPO_DATASET")
+    env = os.environ.get("GRAFITA_DATASET")
     return Path(env) if env else Path(__file__).resolve().parents[4] / "dataset"
 
 
@@ -263,7 +263,7 @@ def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    p = argparse.ArgumentParser(prog="inspo")
+    p = argparse.ArgumentParser(prog="grafita")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pi = sub.add_parser("info", help="print DNG metadata and the solved colour model")
@@ -278,7 +278,7 @@ def main(argv=None) -> int:
     pr.set_defaults(func=cmd_render)
 
     pb = sub.add_parser("batch", help="render a folder, compare with Samsung, build contact sheet")
-    pb.add_argument("input", nargs="?", help="folder or file (default: $INSPO_DATASET)")
+    pb.add_argument("input", nargs="?", help="folder or file (default: $GRAFITA_DATASET)")
     pb.add_argument("-o", "--output", default="out/batch")
     pb.add_argument("--preset")
     pb.add_argument("--width", type=int, default=1000, help="approximate render width")

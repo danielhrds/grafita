@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -43,15 +43,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import io.github.danielhrds.inspo.ActiveSet
-import io.github.danielhrds.inspo.EditState
-import io.github.danielhrds.inspo.LookSet
-import io.github.danielhrds.inspo.LookStore
-import io.github.danielhrds.inspo.Preset
-import io.github.danielhrds.inspo.SECTIONS
-import io.github.danielhrds.inspo.Specs
-import io.github.danielhrds.inspo.formatValue
-import io.github.danielhrds.inspo.textOf
+import io.github.danielhrds.grafita.ActiveSet
+import io.github.danielhrds.grafita.EditState
+import io.github.danielhrds.grafita.LookSet
+import io.github.danielhrds.grafita.LookStore
+import io.github.danielhrds.grafita.Preset
+import io.github.danielhrds.grafita.SECTIONS
+import io.github.danielhrds.grafita.Specs
+import io.github.danielhrds.grafita.formatValue
+import io.github.danielhrds.grafita.textOf
 import java.text.Normalizer
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -100,7 +100,7 @@ class EditorUi(val store: LookStore) {
 
 private val PT = java.util.Locale.forLanguageTag("pt-BR")
 private fun pct(a: Float) = "${(a * 100).roundToInt()} %"
-private fun signed(spec: io.github.danielhrds.inspo.ParamSpec, d: Float): String {
+private fun signed(spec: io.github.danielhrds.grafita.ParamSpec, d: Float): String {
     val s = formatValue(spec, abs(d)).removePrefix("+")
     return (if (d < 0) "−" else "+") + s
 }

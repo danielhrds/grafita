@@ -3,10 +3,10 @@ import struct
 import numpy as np
 import pytest
 
-from inspo.dng.reader import UnsupportedDngError, read_dng, read_preview
-from inspo.output import orient
-from inspo.render.params import RenderParams
-from inspo.render.reference import render
+from grafita.dng.reader import UnsupportedDngError, read_dng, read_preview
+from grafita.output import orient
+from grafita.render.params import RenderParams
+from grafita.render.reference import render
 from tests.conftest import DATASET, write_linear_dng
 
 
@@ -73,7 +73,7 @@ def test_render_synthetic_grey_is_neutral(tmp_path):
 DNGS = sorted(DATASET.rglob("*.dng")) if DATASET.is_dir() else []
 
 
-@pytest.mark.skipif(not DNGS, reason="dataset not available (set INSPO_DATASET)")
+@pytest.mark.skipif(not DNGS, reason="dataset not available (set GRAFITA_DATASET)")
 @pytest.mark.parametrize("path", DNGS, ids=lambda p: p.name)
 def test_dataset_file(path):
     img = read_dng(path)

@@ -1,13 +1,13 @@
-//! Renders an exposed scene-linear frame: inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]
+//! Renders an exposed scene-linear frame: grafita-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]
 //! PARAMS is a file of `key = value` lines; later key=value arguments override it.
 use std::time::Instant;
 
-use inspo_core::{lut::Lut3D, npy, params::Params, pipeline};
+use grafita_core::{lut::Lut3D, npy, params::Params, pipeline};
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
-        eprintln!("usage: inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]");
+        eprintln!("usage: grafita-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]");
         std::process::exit(2);
     }
     let mut text = String::new();

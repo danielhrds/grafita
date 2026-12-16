@@ -1,6 +1,6 @@
 import numpy as np
 
-from inspo.render.defects import find_hot_pixels, remove_hot_pixels
+from grafita.render.defects import find_hot_pixels, remove_hot_pixels
 
 
 def _noisy(shape=(200, 240), level=0.02, sigma=0.001, seed=1):

@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import android.app.Activity
 import android.content.ContextWrapper
@@ -56,10 +56,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import io.github.danielhrds.inspo.Crop
-import io.github.danielhrds.inspo.CropGrip
-import io.github.danielhrds.inspo.RATIOS
-import io.github.danielhrds.inspo.dragged
+import io.github.danielhrds.grafita.Crop
+import io.github.danielhrds.grafita.CropGrip
+import io.github.danielhrds.grafita.RATIOS
+import io.github.danielhrds.grafita.dragged
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt

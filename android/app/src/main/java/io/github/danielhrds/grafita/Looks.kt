@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import android.content.Context
 import androidx.compose.runtime.getValue

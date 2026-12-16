@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import android.content.Intent
 import android.net.Uri
@@ -13,11 +13,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import io.github.danielhrds.inspo.ui.Editor
-import io.github.danielhrds.inspo.ui.Gallery
-import io.github.danielhrds.inspo.ui.GalleryState
-import io.github.danielhrds.inspo.ui.InspoTheme
-import io.github.danielhrds.inspo.ui.ThemePrefs
+import io.github.danielhrds.grafita.ui.Editor
+import io.github.danielhrds.grafita.ui.Gallery
+import io.github.danielhrds.grafita.ui.GalleryState
+import io.github.danielhrds.grafita.ui.GrafitaTheme
+import io.github.danielhrds.grafita.ui.ThemePrefs
 
 /** Intent extra (boolean): after opening, time preview renders as sliders would move. */
 const val EXTRA_BENCHMARK = "benchmark"
@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
         photo.value = sharedUri(intent)
         benchmark.value = intent.getBooleanExtra(EXTRA_BENCHMARK, false)
         setContent {
-            InspoTheme(theme) {
+            GrafitaTheme(theme) {
                 var exported by remember { mutableIntStateOf(0) }
                 val gallery = remember { GalleryState() }
                 val uri by photo

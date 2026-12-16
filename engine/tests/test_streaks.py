@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from inspo.render.params import RenderParams
-from inspo.render.streaks import SCENE_GREY, apply_streaks, streak_field, tint
+from grafita.render.params import RenderParams
+from grafita.render.streaks import SCENE_GREY, apply_streaks, streak_field, tint
 
 Y = np.array([0.2722287, 0.6740818, 0.0536895], np.float32)
 

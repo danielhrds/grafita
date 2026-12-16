@@ -1,15 +1,15 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
 /**
- * The Rust render core (libinspo.so). Buffers must be direct; calls on the same handle must not
+ * The Rust render core (libgrafita.so). Buffers must be direct; calls on the same handle must not
  * overlap, while [open] may run beside calls on another handle.
  */
 object Native {
     init {
-        System.loadLibrary("inspo")
+        System.loadLibrary("grafita")
     }
 
     external fun open(

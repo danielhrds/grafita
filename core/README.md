@@ -1,4 +1,4 @@
-# inspo-core
+# grafita-core
 
 Production render core in Rust, for the phone. The Python engine in `engine/` stays the
 reference: each stage here is ported from it and checked against it on real frames before it is
@@ -48,16 +48,16 @@ cargo test --release
 cargo build --release --target aarch64-linux-android   # needs the Android NDK linker
 ```
 
-- `inspo-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]` writes the scene-linear
+- `grafita-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]` writes the scene-linear
   frame of a DNG (or its cropped integer samples when OUT ends in `.raw.npy`), or with a table
   the film render, and prints the times.
-- `inspo-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
+- `grafita-render IN.npy TABLE.ilut OUT.npy [PARAMS] [key=value ...]` renders an exposed
   scene-linear frame and prints the time of each stage. PARAMS is a file of `key = value` lines.
-- `inspo-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]` reduces a frame, renders it
+- `grafita-preview IN.npy TABLE.ilut PARAMS [LONG_SIDE] [OUT.npy]` reduces a frame, renders it
   and times re-renders as one parameter per step moves back and forth.
-- `inspo-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]` runs one stage
+- `grafita-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]` runs one stage
   (`halation`, `highlights`, `film`, `finish`), for comparison with the reference.
-- `inspo-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
+- `grafita-lut IN.npy TABLE.ilut OUT.npy` applies a table to a frame.
 
 One dependency, `jxl-oxide`, for JPEG XL; everything else, lossless JPEG included, is the
 standard library.

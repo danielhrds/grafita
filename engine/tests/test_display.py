@@ -4,9 +4,9 @@ import colour
 import numpy as np
 import pytest
 
-from inspo.color.spaces import srgb_eotf
-from inspo.render.display import display_transform
-from inspo.render.params import RenderParams
+from grafita.color.spaces import srgb_eotf
+from grafita.render.display import display_transform
+from grafita.render.params import RenderParams
 
 try:
     import PyOpenColorIO  # noqa: F401
@@ -81,7 +81,7 @@ def test_rejects_unknown_transform():
 
 
 def test_hue_weights_partition_and_anchor():
-    from inspo.render.display import hue_weights
+    from grafita.render.display import hue_weights
 
     rng = np.random.default_rng(1)
     ratio = rng.uniform(0.0, 2.0, (64, 3)).astype(np.float32)
@@ -154,7 +154,7 @@ def test_highlight_options_keep_neutrals_and_range(kw):
 
 
 def test_rotate_hue_moves_red_towards_yellow_and_keeps_neutral_and_rms():
-    from inspo.render.display import hue_weights, rotate_hue
+    from grafita.render.display import hue_weights, rotate_hue
 
     x = np.array([[1.4, 0.8, 0.8], [1.0, 1.0, 1.0]], np.float32)
     out = rotate_hue(x, np.full(2, np.radians(60.0), np.float32))
@@ -186,7 +186,7 @@ def test_display_white_caps_the_brightest_white():
 
 
 def test_split_tone_matches_oklab_and_tints_only_where_asked():
-    from inspo.render.display import split_tone
+    from grafita.render.display import split_tone
 
     lin = (np.linspace(0.0, 0.9, 400)[:, None] * np.ones(3)).astype(np.float32)
     same = split_tone(lin, "srgb", (0.0, 0.0), (0.0, 0.0))
@@ -234,7 +234,7 @@ def test_shadow_lift_ramp_stays_monotonic_at_max_lift():
 
 
 def test_vibrance_lifts_faint_colours_more_than_saturated_ones():
-    from inspo.render.display import hue_weights, vibrance
+    from grafita.render.display import hue_weights, vibrance
 
     ratio = np.array([[[1.06, 1.0, 0.94], [2.2, 0.5, 0.3]]], np.float32)
     ratio = ratio / np.sqrt(np.mean(ratio**2, axis=-1, keepdims=True))
@@ -246,7 +246,7 @@ def test_vibrance_lifts_faint_colours_more_than_saturated_ones():
 
 
 def test_vibrance_keeps_neutral_and_saturation_order():
-    from inspo.render.display import hue_weights, vibrance
+    from grafita.render.display import hue_weights, vibrance
 
     s = np.linspace(0.0, 0.6, 50, dtype=np.float32)
     ratio = np.stack([1.0 + s, 1.0 - 0.5 * s, 1.0 - 0.5 * s], -1)[None]
@@ -264,7 +264,7 @@ def test_vibrance_zero_is_identity():
 
 
 def test_vibrance_relative_to_cast_keeps_cast_coloured_surfaces():
-    from inspo.render.display import hue_weights, vibrance
+    from grafita.render.display import hue_weights, vibrance
 
     rng = np.random.default_rng(10)
     warm = np.array([1.15, 1.0, 0.8], np.float32)

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from inspo.color.dng_matrix import camera_to_xyz, partial_adaptation, xy_to_cct
-from inspo.color.spaces import (
+from grafita.color.dng_matrix import camera_to_xyz, partial_adaptation, xy_to_cct
+from grafita.color.spaces import (
     ACESCG_TO_XYZ_D50,
     D50_XY,
     D65_XY,
@@ -62,7 +62,7 @@ def test_partial_adaptation():
 
 @pytest.mark.parametrize("temperature, tint", [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)])
 def test_temperature_and_tint_shift_the_rendered_white(temperature, tint):
-    from inspo.color.dng_matrix import TEMPERATURE_MIRED, TINT_DUV
+    from grafita.color.dng_matrix import TEMPERATURE_MIRED, TINT_DUV
 
     m = partial_adaptation(D50_XY, 1.0, temperature, tint)
     white = m @ xy_to_XYZ(D50_XY)
@@ -74,13 +74,13 @@ def test_temperature_and_tint_shift_the_rendered_white(temperature, tint):
 
 
 def test_fixed_white_renders_that_light_neutral():
-    from inspo.color.dng_matrix import cct_to_xy
+    from grafita.color.dng_matrix import cct_to_xy
 
     ref = cct_to_xy(4000.0)
     m = partial_adaptation(STD_A_XY, 1.0, reference_xy=ref)
     # camera matrices map the camera white to D50, so XYZ of a 4000 K light is its
     # chromaticity adapted from the camera white to D50
-    from inspo.color.spaces import bradford
+    from grafita.color.spaces import bradford
 
     light = bradford(STD_A_XY, D50_XY) @ xy_to_XYZ(ref)
     np.testing.assert_allclose(XYZ_to_xy(m @ light), D50_XY, atol=1e-6)

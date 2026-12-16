@@ -1,7 +1,7 @@
 import numpy as np
 
-from inspo.render.halation import apply_halation, halation_kernel_sigmas
-from inspo.render.params import RenderParams
+from grafita.render.halation import apply_halation, halation_kernel_sigmas
+from grafita.render.params import RenderParams
 
 ON = RenderParams(halation_amount=0.2, halation_radius=0.01)  # 4 px on 400
 

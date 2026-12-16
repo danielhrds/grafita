@@ -1,17 +1,17 @@
 [package]
-name = "inspo-android"
+name = "grafita-android"
 version = "0.1.0"
 edition = "2024"
-description = "JNI bridge between the Android app and inspo-core"
+description = "JNI bridge between the Android app and grafita-core"
 publish = false
 
 [lib]
-name = "inspo"
+name = "grafita"
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-inspo-core = { path = "../../core" }
+grafita-core = { path = "../../core" }
 
 [profile.release]
 opt-level = 3

@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo
+package io.github.danielhrds.grafita
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf

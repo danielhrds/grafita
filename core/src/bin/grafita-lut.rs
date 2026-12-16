@@ -1,12 +1,12 @@
-//! Applies a 3D table to a scene-linear frame: inspo-lut IN.npy TABLE.ilut OUT.npy
+//! Applies a 3D table to a scene-linear frame: grafita-lut IN.npy TABLE.ilut OUT.npy
 use std::time::Instant;
 
-use inspo_core::{lut::Lut3D, npy};
+use grafita_core::{lut::Lut3D, npy};
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 4 {
-        eprintln!("usage: inspo-lut IN.npy TABLE.ilut OUT.npy");
+        eprintln!("usage: grafita-lut IN.npy TABLE.ilut OUT.npy");
         std::process::exit(2);
     }
     let img = npy::read(&args[1])?;

@@ -6,13 +6,13 @@ plugins {
 }
 
 android {
-    namespace = "io.github.danielhrds.inspo"
+    namespace = "io.github.danielhrds.grafita"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
-        applicationId = "io.github.danielhrds.inspo"
+        applicationId = "io.github.danielhrds.grafita"
         minSdk = 31
         targetSdk = 36
         versionCode = 1
@@ -45,8 +45,8 @@ val localProps = Properties().apply {
 }
 
 val cargoBuild = tasks.register<Exec>("cargoBuild") {
-    val ndk = localProps.getProperty("inspo.ndk") ?: System.getenv("ANDROID_NDK_ROOT")
-        ?: throw GradleException("set inspo.ndk in local.properties to the Android NDK folder")
+    val ndk = localProps.getProperty("grafita.ndk") ?: System.getenv("ANDROID_NDK_ROOT")
+        ?: throw GradleException("set grafita.ndk in local.properties to the Android NDK folder")
     val os = System.getProperty("os.name").lowercase()
     val host = when {
         os.contains("windows") -> "windows-x86_64"
@@ -64,7 +64,7 @@ val cargoBuild = tasks.register<Exec>("cargoBuild") {
 
 val copyNative = tasks.register<Copy>("copyNative") {
     dependsOn(cargoBuild)
-    from(rootProject.file("native/target/aarch64-linux-android/release/libinspo.so"))
+    from(rootProject.file("native/target/aarch64-linux-android/release/libgrafita.so"))
     into(layout.buildDirectory.dir("rust/jniLibs/arm64-v8a"))
 }
 

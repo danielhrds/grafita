@@ -1,9 +1,9 @@
 import numpy as np
 
-from inspo.color.spaces import OUTPUT_SPACES, linear_to_oklab, srgb_eotf, srgb_oetf
-from inspo.render.lights import light_weight, restore_light_colour, scene_oklab
-from inspo.render.lut import Lut3D
-from inspo.render.params import RenderParams
+from grafita.color.spaces import OUTPUT_SPACES, linear_to_oklab, srgb_eotf, srgb_oetf
+from grafita.render.lights import light_weight, restore_light_colour, scene_oklab
+from grafita.render.lut import Lut3D
+from grafita.render.params import RenderParams
 
 Y_ROW = np.array([0.2722287, 0.6740818, 0.0536895], np.float32)  # ACEScg luminance
 ON = RenderParams(light_hue_keep=1.0, light_chroma=1.5)

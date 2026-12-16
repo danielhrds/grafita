@@ -48,24 +48,24 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```
 uv sync                                               # uv sync --extra study for aces2
-uv run inspo info photo.dng
-uv run inspo render photo.dng -o photo.jpg            # .jpg, .png or .tif (16 bit)
-uv run inspo render photo.dng -o photo.jpg --preset presets/neutral.toml
-uv run inspo batch [folder] -o out/batch              # renders, report.csv, contact-sheet.jpg
+uv run grafita info photo.dng
+uv run grafita render photo.dng -o photo.jpg            # .jpg, .png or .tif (16 bit)
+uv run grafita render photo.dng -o photo.jpg --preset presets/neutral.toml
+uv run grafita batch [folder] -o out/batch              # renders, report.csv, contact-sheet.jpg
 ```
 
-`batch` defaults to `$INSPO_DATASET`, or `../../dataset` relative to this folder. It compares each
+`batch` defaults to `$GRAFITA_DATASET`, or `../../dataset` relative to this folder. It compares each
 render with the Samsung JPEG embedded in the DNG, with exposure and colour distances reported
 separately (`matched_*` columns: a second render in Display P3 with the median luminance matched).
 
-Presets are TOML files of parameters; names, defaults and ranges are in `src/inspo/render/params.py`.
+Presets are TOML files of parameters; names, defaults and ranges are in `src/grafita/render/params.py`.
 
 ## Measuring neutral surfaces
 
 ```
-uv run inspo measure photo.dng --region paper:0.35,0.58,0.20,0.10
-uv run inspo measure --regions path/to/session/regions.toml --csv out/session.csv
-uv run inspo measure photo.dng --annotate out/preview --grid     # preview with a 10 % grid
+uv run grafita measure photo.dng --region paper:0.35,0.58,0.20,0.10
+uv run grafita measure --regions path/to/session/regions.toml --csv out/session.csv
+uv run grafita measure photo.dng --annotate out/preview --grid     # preview with a 10 % grid
 ```
 
 Regions are `x, y, w, h` in fractions of the displayed image. For each region it reports the

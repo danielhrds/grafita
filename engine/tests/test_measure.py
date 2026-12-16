@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from inspo.color.spaces import D65_XY, xy_to_XYZ
-from inspo.dng.reader import read_dng
-from inspo.measure import Region, load_regions_file, measure_regions
+from grafita.color.spaces import D65_XY, xy_to_XYZ
+from grafita.dng.reader import read_dng
+from grafita.measure import Region, load_regions_file, measure_regions
 from tests.conftest import CC, CM1, write_linear_dng
 
 AS_SHOT = np.array([497 / 1024, 1.0, 552 / 1024])

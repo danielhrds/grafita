@@ -2,10 +2,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from inspo.color.spaces import linear_to_oklab, srgb_eotf, srgb_oetf
-from inspo.render.exposure import median_lightness, phone_exposure_ev
-from inspo.render.finish import finish, levels, mid_darken_shape, s_curve
-from inspo.render.params import SPECS, RenderParams
+from grafita.color.spaces import linear_to_oklab, srgb_eotf, srgb_oetf
+from grafita.render.exposure import median_lightness, phone_exposure_ev
+from grafita.render.finish import finish, levels, mid_darken_shape, s_curve
+from grafita.render.params import SPECS, RenderParams
 
 
 def _lab(img):

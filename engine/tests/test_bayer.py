@@ -2,8 +2,8 @@ import struct
 
 import numpy as np
 
-from inspo.dng.bayer import apply_gain_map, demosaic
-from inspo.dng.opcodes import Opcode, parse_gain_map
+from grafita.dng.bayer import apply_gain_map, demosaic
+from grafita.dng.opcodes import Opcode, parse_gain_map
 
 GRBG = (1, 0, 2, 1)
 

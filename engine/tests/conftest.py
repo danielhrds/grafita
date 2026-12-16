@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import tifffile
 
-DATASET = Path(os.environ.get("INSPO_DATASET", Path(__file__).resolve().parents[3] / "dataset"))
+DATASET = Path(os.environ.get("GRAFITA_DATASET", Path(__file__).resolve().parents[3] / "dataset"))
 
 
 def _m(values):

@@ -1,15 +1,15 @@
 //! Runs one render stage on a frame, for checking against the reference engine:
-//! inspo-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]
+//! grafita-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]
 //! Stages: halation, highlights (scene-linear in and out), film (table, then light colour;
 //! scene-linear in, display-encoded out), finish (display-encoded in and out).
 use std::time::Instant;
 
-use inspo_core::{finish, halation, highlights, lights, lut::Lut3D, npy, params::Params, streaks};
+use grafita_core::{finish, halation, highlights, lights, lut::Lut3D, npy, params::Params, streaks};
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
-        eprintln!("usage: inspo-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]");
+        eprintln!("usage: grafita-stage STAGE IN.npy OUT.npy [lut=TABLE.ilut] [key=value ...]");
         std::process::exit(2);
     }
     let (lut, kv): (Vec<&String>, Vec<&String>) =

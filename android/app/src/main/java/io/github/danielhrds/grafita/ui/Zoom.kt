@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown

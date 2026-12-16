@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from inspo.render.tone import SCENE_GREY, ToneCurve
+from grafita.render.tone import SCENE_GREY, ToneCurve
 
 CURVES = [
     ToneCurve(1.2, 0.01, 0.18, 6.5),

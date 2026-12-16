@@ -1,4 +1,4 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
 import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.flow.first
@@ -80,24 +80,24 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
-import io.github.danielhrds.inspo.BENCHMARK_MOVES
-import io.github.danielhrds.inspo.RenderSettings
-import io.github.danielhrds.inspo.AutoExposure
-import io.github.danielhrds.inspo.CHOICES
-import io.github.danielhrds.inspo.CameraWhite
-import io.github.danielhrds.inspo.Crop
-import io.github.danielhrds.inspo.DRAG_LONG_SIDE
-import io.github.danielhrds.inspo.EditState
-import io.github.danielhrds.inspo.Engine
-import io.github.danielhrds.inspo.LookStore
-import io.github.danielhrds.inspo.PREVIEW_LONG_SIDE
-import io.github.danielhrds.inspo.SECTIONS
-import io.github.danielhrds.inspo.SUBGROUPS
-import io.github.danielhrds.inspo.STAGES
-import io.github.danielhrds.inspo.Specs
-import io.github.danielhrds.inspo.formatValue
-import io.github.danielhrds.inspo.textOf
-import io.github.danielhrds.inspo.valuesText
+import io.github.danielhrds.grafita.BENCHMARK_MOVES
+import io.github.danielhrds.grafita.RenderSettings
+import io.github.danielhrds.grafita.AutoExposure
+import io.github.danielhrds.grafita.CHOICES
+import io.github.danielhrds.grafita.CameraWhite
+import io.github.danielhrds.grafita.Crop
+import io.github.danielhrds.grafita.DRAG_LONG_SIDE
+import io.github.danielhrds.grafita.EditState
+import io.github.danielhrds.grafita.Engine
+import io.github.danielhrds.grafita.LookStore
+import io.github.danielhrds.grafita.PREVIEW_LONG_SIDE
+import io.github.danielhrds.grafita.SECTIONS
+import io.github.danielhrds.grafita.SUBGROUPS
+import io.github.danielhrds.grafita.STAGES
+import io.github.danielhrds.grafita.Specs
+import io.github.danielhrds.grafita.formatValue
+import io.github.danielhrds.grafita.textOf
+import io.github.danielhrds.grafita.valuesText
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -184,7 +184,7 @@ fun Editor(
             openWith(edit.values(), quick = true)
             name = displayName(context, uri)
             if (!full) {
-                Log.i("inspo", "reduced image opened in %.2f s".format((System.nanoTime() - t) / 1e9))
+                Log.i("grafita", "reduced image opened in %.2f s".format((System.nanoTime() - t) / 1e9))
                 opened++
                 busy = false
                 if (engine.completeOpen()) {
@@ -192,13 +192,13 @@ fun Editor(
                     compare = emptyMap()
                 }
             }
-            Log.i("inspo", "opened in %.2f s".format((System.nanoTime() - t) / 1e9))
+            Log.i("grafita", "opened in %.2f s".format((System.nanoTime() - t) / 1e9))
             if (benchmark) {
                 val keys = BENCHMARK_MOVES.keys.toList()
                 val start = engine.lookValues(keys)
                 for (view in 0..1) {
                     val r = engine.benchmark(BENCHMARK_MOVES, start, view)
-                    Log.i("inspo", "benchmark view $view " + r.entries.joinToString("  ") { (k, ms) -> "%s %.1f ms".format(k, ms) })
+                    Log.i("grafita", "benchmark view $view " + r.entries.joinToString("  ") { (k, ms) -> "%s %.1f ms".format(k, ms) })
                 }
             }
             opened++
@@ -236,7 +236,7 @@ fun Editor(
     }
 
     // The photo as the phone's gallery shows it: Android's own decode of the file (for a DNG,
-    // usually its embedded preview), with no inspo processing.
+    // usually its embedded preview), with no grafita processing.
     var gallery by remember(uri) { mutableStateOf<Bitmap?>(null) }
     suspend fun galleryImage(): Bitmap? = gallery ?: withContext(Dispatchers.IO) {
         runCatching {
@@ -299,9 +299,9 @@ fun Editor(
         toast = "Exportando…"
         scope.launch {
             try {
-                val e = engine.export(edit.values(), "$name-inspo", edit.settings(name))
-                toast = if (e.reduced) "Salva em Pictures/inspo, reduzida a %d × %d".format(e.width, e.height)
-                else "Salva em Pictures/inspo/${e.file}"
+                val e = engine.export(edit.values(), "$name-grafita", edit.settings(name))
+                toast = if (e.reduced) "Salva em Pictures/grafita, reduzida a %d × %d".format(e.width, e.height)
+                else "Salva em Pictures/grafita/${e.file}"
                 onExported()
             } catch (e: OutOfMemoryError) {
                 toast = "Memória insuficiente para exportar"
@@ -313,7 +313,7 @@ fun Editor(
         }
     }
     LaunchedEffect(toast) {
-        toast?.let { Log.i("inspo", it); if (!it.endsWith("…")) { delay(3500); toast = null } }
+        toast?.let { Log.i("grafita", it); if (!it.endsWith("…")) { delay(3500); toast = null } }
     }
 
     val fullSize by produceState<Pair<Int, Int>?>(null, opened) { if (opened > 0) value = runCatching { engine.fullSize() }.getOrNull() }
@@ -822,7 +822,7 @@ private fun Fullscreen(
             val hint = when {
                 loading -> "Carregando…"
                 holding -> "Segurando: original. Solte para voltar."
-                shown == Version.Original -> "A foto como aparece na galeria, sem o inspo."
+                shown == Version.Original -> "A foto como aparece na galeria, sem o grafita."
                 shown == Version.Film -> "O filme de fábrica, sem nenhuma mudança."
                 shown == Version.Preset -> "Só o preset em uso, sem sets nem ajustes seus."
                 else -> "Preset, sets e seus ajustes. É o que vai ser exportado."

@@ -3,8 +3,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from inspo.render.grain import add_grain, grain_field, grain_response
-from inspo.render.params import RenderParams
+from grafita.render.grain import add_grain, grain_field, grain_response
+from grafita.render.params import RenderParams
 
 
 def _flat(level, h=600, w=800):

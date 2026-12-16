@@ -1,8 +1,8 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
-import io.github.danielhrds.inspo.Exif
-import io.github.danielhrds.inspo.LookStore
-import io.github.danielhrds.inspo.RenderSettings
+import io.github.danielhrds.grafita.Exif
+import io.github.danielhrds.grafita.LookStore
+import io.github.danielhrds.grafita.RenderSettings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent

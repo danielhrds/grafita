@@ -1,7 +1,7 @@
-package io.github.danielhrds.inspo.ui
+package io.github.danielhrds.grafita.ui
 
-import io.github.danielhrds.inspo.LookStore
-import io.github.danielhrds.inspo.RenderSettings
+import io.github.danielhrds.grafita.LookStore
+import io.github.danielhrds.grafita.RenderSettings
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -89,7 +89,7 @@ fun dngs(context: Context) = query(
 )
 
 fun exports(context: Context) = query(
-    context, "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/inspo%"),
+    context, "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/grafita%"),
 )
 
 private val thumbs = LruCache<Uri, Bitmap>(120)
@@ -149,7 +149,7 @@ fun Gallery(
     LaunchedEffect(refresh) { state.outs = withContext(Dispatchers.IO) { exports(context) } }
     val raws = state.raws
     val outs = state.outs
-    val edited = remember(outs) { outs.map { it.name.substringBeforeLast('.').removeSuffix("-inspo") }.toSet() }
+    val edited = remember(outs) { outs.map { it.name.substringBeforeLast('.').removeSuffix("-grafita") }.toSet() }
     val shown = if (tab == 0) raws else outs
     val day = SimpleDateFormat("d 'de' MMMM", PT)
     val groups = remember(shown) { shown.groupBy { day.format(Date(it.taken)) } }
@@ -166,7 +166,7 @@ fun Gallery(
             item(span = { GridItemSpan(3) }) {
                 Column(Modifier.padding(top = 20.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt("inspo", Ty.display, Modifier.weight(1f))
+                        Txt("grafita", Ty.display, Modifier.weight(1f))
                         val theme = LocalThemePrefs.current
                         // the first tap leaves "follow the phone" for the opposite of what is shown
                         RoundIcon(
@@ -191,7 +191,7 @@ fun Gallery(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Txt("Ver seus DNGs aqui", Ty.heading)
-                    Txt("O inspo lista as fotos RAW do Expert RAW e do modo Pro. Para isso, precisa de acesso às fotos do celular.",
+                    Txt("O grafita lista as fotos RAW do Expert RAW e do modo Pro. Para isso, precisa de acesso às fotos do celular.",
                         Ty.body)
                     PrimaryButton("Permitir acesso às fotos", {
                         ask.launch(

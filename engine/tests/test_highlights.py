@@ -1,7 +1,7 @@
 import numpy as np
 
-from inspo.render.highlights import compress_highlights
-from inspo.render.params import RenderParams
+from grafita.render.highlights import compress_highlights
+from grafita.render.params import RenderParams
 
 Y_ROW = np.array([0.2722287, 0.6740818, 0.0536895], np.float32)  # ACEScg luminance
 P = RenderParams(

@@ -1,11 +1,11 @@
 //! Decodes a DNG into the scene-referred frame the film render starts from:
-//! inspo-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]
+//! grafita-dng IN.dng OUT.npy [PARAMS] [lut=TABLE.ilut] [key=value ...]
 //! OUT.npy is upright ACEScg with exposure applied; with OUT.npy ending in .raw.npy it holds
 //! the cropped integer samples instead. With a table, OUT.npy is the film render, its grain
 //! seeded from the file as the app does.
 use std::time::Instant;
 
-use inspo_core::{dng, image::Image, lut::Lut3D, npy, params::Params, pipeline, scene};
+use grafita_core::{dng, image::Image, lut::Lut3D, npy, params::Params, pipeline, scene};
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
@@ -14,7 +14,7 @@ fn ms(t: Instant) -> f64 {
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: inspo-dng IN.dng OUT.npy [PARAMS] [key=value ...]");
+        eprintln!("usage: grafita-dng IN.dng OUT.npy [PARAMS] [key=value ...]");
         std::process::exit(2);
     }
     let mut p = Params::default();
