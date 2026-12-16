@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import io.github.danielhrds.grafita.ExportPrefs
 import io.github.danielhrds.grafita.BENCHMARK_MOVES
 import io.github.danielhrds.grafita.RenderSettings
 import io.github.danielhrds.grafita.AutoExposure
@@ -299,7 +300,7 @@ fun Editor(
         toast = "Exportando…"
         scope.launch {
             try {
-                val e = engine.export(edit.values(), "$name-grafita", edit.settings(name))
+                val e = engine.export(edit.values(), "$name-grafita", edit.settings(name), ExportPrefs(context).format)
                 toast = if (e.reduced) "Salva em Pictures/grafita, reduzida a %d × %d".format(e.width, e.height)
                 else "Salva em Pictures/grafita/${e.file}"
                 onExported()

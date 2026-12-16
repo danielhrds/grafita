@@ -6,6 +6,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -274,7 +277,7 @@ class Engine(private val context: Context) {
             val bmp = Bitmap.createBitmap(x1 - x0, y1 - y0, Bitmap.Config.ARGB_8888)
             val (pb, pn) = utf8(overrides(params))
             val t = System.nanoTime()
-            val us = Native.export(handle, pb, pn, bmp, long, x0, y0, DETAIL_BAND_BUDGET)
+            val us = Native.export(handle, pb, pn, bmp, long, x0, y0, DETAIL_BAND_BUDGET, false)
             if (us < 0) {
                 bmp.recycle()
                 return@withContext null
@@ -290,9 +293,11 @@ class Engine(private val context: Context) {
 
     /**
      * Renders at full resolution, or reduced when the full render does not fit in memory, cuts
-     * out the crop and saves a JPEG in Pictures/grafita.
+     * out the crop and saves it in Pictures/grafita as `format`.
      */
-    suspend fun export(params: Map<String, Float>, name: String, settings: RenderSettings): Exported =
+    suspend fun export(
+        params: Map<String, Float>, name: String, settings: RenderSettings, format: ExportFormat,
+    ): Exported =
         withContext(thread) {
             val (long, band) = exportPlan(settings.crop)
             val (w, h) = exportSize(long)
@@ -301,15 +306,15 @@ class Engine(private val context: Context) {
             // the whole frame is rendered, so effects that reach across it look as in the preview
             val (x, y, cw, ch) = settings.crop.pixels(w, h).toList()
             val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
-            val us = Native.export(handle, pb, pn, bmp, long, x, y, band)
+            val us = Native.export(handle, pb, pn, bmp, long, x, y, band, format == ExportFormat.Jpeg)
             if (us < 0) {
                 bmp.recycle()
                 throw error()
             }
             val now = java.time.ZonedDateTime.now()
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "$name.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.DISPLAY_NAME, "$name.${format.extension}")
+                put(MediaStore.Images.Media.MIME_TYPE, format.mime)
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/grafita")
                 put(MediaStore.Images.Media.DATE_TAKEN, now.toInstant().toEpochMilli())
                 // hidden from other apps until the metadata is written
@@ -319,8 +324,17 @@ class Engine(private val context: Context) {
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw Exception("could not create the output file")
             val tj = System.nanoTime()
-            resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-            val jpeg = (System.nanoTime() - tj) / 1e9
+            when (format) {
+                ExportFormat.Jpeg -> resolver.openFileDescriptor(uri, "w")!!.use {
+                    if (Native.encodeJpeg(bmp, JPEG_QUALITY, it.fd) < 0) throw error()
+                }
+                ExportFormat.Png -> {
+                    // opaque, so the file holds RGB without an alpha channel
+                    bmp.setHasAlpha(false)
+                    resolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+            }
+            val encode = (System.nanoTime() - tj) / 1e9
             bmp.recycle()
             runCatching {
                 resolver.openFileDescriptor(uri, "rw")!!.use { Exif.write(it.fileDescriptor, exif, cw, ch, settings, now) }
@@ -328,10 +342,10 @@ class Engine(private val context: Context) {
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
             android.util.Log.i(
-                "grafita", "export %d x %d (long side %d, band budget %d MB): render %.2f s, JPEG %.2f s, total %.2f s"
-                    .format(cw, ch, long, band shr 20, us / 1e6, jpeg, (System.nanoTime() - t) / 1e9),
+                "grafita", "export %d x %d (long side %d, band budget %d MB): render %.2f s, %s %.2f s, total %.2f s"
+                    .format(cw, ch, long, band shr 20, us / 1e6, format, encode, (System.nanoTime() - t) / 1e9),
             )
-            Exported("$name.jpg", (System.nanoTime() - t) / 1e9, cw, ch, long > 0)
+            Exported("$name.${format.extension}", (System.nanoTime() - t) / 1e9, cw, ch, long > 0)
         }
 
     /**
@@ -377,5 +391,31 @@ class Engine(private val context: Context) {
         const val REDUCED_BYTES_PER_PIXEL = 12.0
         /** Share of the free memory an export may take. */
         const val MEMORY_SHARE = 0.75
+    }
+}
+
+/**
+ * File format of exports. JPEG is the one to share; PNG keeps every pixel as rendered, at about
+ * four times the size, for keeping.
+ */
+enum class ExportFormat(val extension: String, val mime: String) {
+    Jpeg("jpg", "image/jpeg"),
+    Png("png", "image/png"),
+}
+
+/** Quality of exported JPEGs (1..100, as libjpeg scales its tables). */
+const val JPEG_QUALITY = 95
+
+/** The export format chosen in the app, kept between sessions. */
+class ExportPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    var format by mutableStateOf(
+        runCatching { ExportFormat.valueOf(prefs.getString("export_format", null) ?: "") }.getOrDefault(ExportFormat.Jpeg)
+    )
+        private set
+
+    fun set(f: ExportFormat) {
+        format = f
+        prefs.edit().putString("export_format", f.name).apply()
     }
 }

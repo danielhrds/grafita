@@ -1,5 +1,7 @@
 package io.github.danielhrds.grafita.ui
 
+import io.github.danielhrds.grafita.ExportFormat
+import io.github.danielhrds.grafita.ExportPrefs
 import io.github.danielhrds.grafita.LookStore
 import io.github.danielhrds.grafita.RenderSettings
 import android.Manifest
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -138,6 +141,7 @@ fun Gallery(
     val context = LocalContext.current
     var tab by state::tab
     var viewing by remember { mutableStateOf<Photo?>(null) }
+    var options by remember { mutableStateOf(false) }
     var access by remember { mutableStateOf(hasAccess(context)) }
     var asked by remember { mutableIntStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -170,6 +174,8 @@ fun Gallery(
                 Column(Modifier.padding(top = 20.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Txt("grafita", Ty.display, Modifier.weight(1f))
+                        RoundIcon(Icons.options, "Opções", { options = true }, background = Palette.canvas)
+                        Spacer(Modifier.width(8.dp))
                         val theme = LocalThemePrefs.current
                         // the first tap leaves "follow the phone" for the opposite of what is shown
                         RoundIcon(
@@ -238,6 +244,10 @@ fun Gallery(
             Icon(Icons.plus, Color.White)
             Txt("Abrir DNG", Ty.labelStrong, color = Color.White)
         }
+        Sheet(options, { options = false }) {
+            SheetHeader("Opções", { options = false })
+            ExportOptions()
+        }
         viewing?.let {
             Viewer(
                 it, store,
@@ -245,5 +255,22 @@ fun Gallery(
                 onReedit = { uri, settings -> viewing = null; onReedit(uri, settings) },
             ) { viewing = null }
         }
+    }
+}
+
+@Composable
+private fun ExportOptions() {
+    val context = LocalContext.current
+    val prefs = remember { ExportPrefs(context) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Formato da exportação")
+        Segmented(listOf("JPEG", "PNG"), prefs.format.ordinal, { prefs.set(ExportFormat.entries[it]) })
+        Txt(
+            when (prefs.format) {
+                ExportFormat.Jpeg -> "Cerca de 5 MB por foto de 24 MP. É o formato para compartilhar: redes e apps de mensagem aceitam e recomprimem."
+                ExportFormat.Png -> "Cada pixel como foi revelado, sem compressão com perda. Cerca de 20 MB por foto de 24 MP; para guardar, não para compartilhar."
+            },
+            Ty.helper, color = Palette.muted,
+        )
     }
 }

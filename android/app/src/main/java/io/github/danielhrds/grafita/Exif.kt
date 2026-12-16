@@ -69,7 +69,7 @@ object Exif {
         dst.saveAttributes()
     }
 
-    /** The render settings an grafita export carries, or null for any other JPEG. */
+    /** The render settings an export carries, or null for any other image. */
     fun settings(jpeg: FileDescriptor): RenderSettings? =
         ExifInterface(jpeg).getAttribute(ExifInterface.TAG_USER_COMMENT)?.let(RenderSettings::parse)
 

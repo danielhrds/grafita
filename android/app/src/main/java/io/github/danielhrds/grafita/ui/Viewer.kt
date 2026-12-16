@@ -48,7 +48,7 @@ private const val VIEW_LONG_SIDE = 3200
 
 /** Opens a photo in the phone's gallery app, or lets the system ask when there is none. */
 fun openInGallery(context: Context, uri: Uri) {
-    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri) ?: "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     for (app in listOf("com.sec.android.gallery3d", "com.google.android.apps.photos")) {
         try {
             context.startActivity(Intent(view).setPackage(app))

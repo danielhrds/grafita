@@ -31,12 +31,17 @@ object Native {
     ): Long
 
     /** Renders a band of rows at a time, each peaking near `budget` bytes, and writes the part
-     *  of the image at (`x`, `y`) as large as `bitmap` (RGBA 8888) into it. Microseconds taken,
+     *  of the image at (`x`, `y`) as large as `bitmap` (RGBA 8888) into it, with `dither` the
+     *  noise that keeps JPEG compression from banding smooth gradients. Microseconds taken,
      *  or -1. */
     external fun export(
         handle: Long, params: ByteBuffer, paramsLen: Int, bitmap: Bitmap, longSide: Int,
-        x: Int, y: Int, budget: Long,
+        x: Int, y: Int, budget: Long, dither: Boolean,
     ): Long
+
+    /** Writes `bitmap` (RGBA 8888) as a JPEG with full-resolution colour to the open file `fd`.
+     *  Microseconds taken, or -1. */
+    external fun encodeJpeg(bitmap: Bitmap, quality: Int, fd: Int): Long
 
     /** Upright export size for a long side of at most `longSide` (0: full), as width shl 32 or height. */
     external fun exportSize(handle: Long, longSide: Int): Long

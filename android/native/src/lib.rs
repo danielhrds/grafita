@@ -14,6 +14,7 @@ use std::{
 use grafita_core::{
     dng::{self, Metadata},
     image::Image,
+    jpeg,
     lut::Lut3D,
     params::Params,
     pipeline::{self, Preview},
@@ -155,6 +156,32 @@ fn to_rgba(img: &Image, out: &mut [u8]) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// Writes `bitmap` (RGBA 8888) as a JPEG of `quality` with full-resolution colour to the open
+/// file `fd`, which stays open. Returns microseconds, or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_encodeJpeg(
+    env: Env,
+    _: Obj,
+    bitmap: Obj,
+    quality: i32,
+    fd: i32,
+) -> i64 {
+    use std::{fs::File, io::Write, mem::ManuallyDrop, os::fd::FromRawFd};
+    guard(-1, || {
+        let t = Instant::now();
+        let bmp = unsafe { Locked::new(env, bitmap)? };
+        let (w, h, stride) = (bmp.width, bmp.height, bmp.stride);
+        let px = unsafe { std::slice::from_raw_parts(bmp.pixels, (h - 1) * stride + w * 4) };
+        // the caller owns the descriptor and closes it
+        let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, &*file);
+        jpeg::encode(&mut out, px, w, h, stride, 4, quality.clamp(1, 100) as u8)
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("JPEG: {e}"))?;
+        Ok(t.elapsed().as_micros() as i64)
+    })
 }
 
 fn session<'a>(h: i64) -> Result<&'a mut Session, String> {
@@ -465,6 +492,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_export(
     x: i32,
     y: i32,
     budget: i64,
+    dither: u8,
 ) -> i64 {
     guard(-1, || {
         let t = Instant::now();
@@ -510,15 +538,21 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_export(
                 let last = (y0 + n).min(y + ch);
                 for r in first..last {
                     let src = &rows[((r - y0) * w + x) * 3..][..cw * 3];
-                    for (px, s) in out
+                    for (i, (px, s)) in out
                         .row(r - y)
                         .as_chunks_mut::<4>()
                         .0
                         .iter_mut()
                         .zip(src.as_chunks::<3>().0)
+                        .enumerate()
                     {
+                        let k = (r * w + x + i) as u32;
                         for c in 0..3 {
-                            px[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            px[c] = if dither != 0 {
+                                jpeg::dithered(s[c], k, c as u32)
+                            } else {
+                                (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+                            };
                         }
                         px[3] = 255;
                     }
