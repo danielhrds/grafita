@@ -4,8 +4,10 @@
 //! overall light stays as it is and only colours that differ from it are pushed. The RMS of the
 //! channels (the brightness) is kept.
 
+use std::sync::Mutex;
+
 use crate::image::Image;
-use crate::parallel::update_px;
+use crate::parallel::{run, update_px};
 use crate::params::Params;
 
 pub fn active(p: &Params) -> bool {
@@ -61,7 +63,12 @@ pub fn cast(samples: [Vec<f32>; 3], p: &Params) -> [f32; 3] {
     if p.chroma_vibrance_cast <= 0.0 {
         return [1.0; 3];
     }
-    let cast = samples.map(|mut v| median(&mut v).max(1e-3));
+    let medians = samples.map(|v| Mutex::new((v, 0.0)));
+    run(3, &|c| {
+        let (v, m) = &mut *medians[c].lock().unwrap();
+        *m = median(v).max(1e-3);
+    });
+    let cast = medians.map(|m| m.into_inner().unwrap().1);
     let norm = ((cast[0] * cast[0] + cast[1] * cast[1] + cast[2] * cast[2]) / 3.0).sqrt();
     cast.map(|v| (v / norm).powf(p.chroma_vibrance_cast))
 }
@@ -71,6 +78,8 @@ pub fn scene_cast(img: &Image, p: &Params) -> [f32; 3] {
     let mut samples: [Vec<f32>; 3] = Default::default();
     if p.chroma_vibrance_cast > 0.0 {
         let step = cast_step(img.width, img.height);
+        let n = img.width.div_ceil(step) * img.height.div_ceil(step);
+        samples.iter_mut().for_each(|v| v.reserve_exact(n));
         for row in img.data.chunks(img.width * 3).step_by(step) {
             collect(row, step, &mut samples);
         }
