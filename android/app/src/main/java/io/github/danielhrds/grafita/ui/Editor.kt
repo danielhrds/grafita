@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,7 +37,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -357,16 +357,16 @@ fun Editor(
                 val p = it.positionInRoot()
                 slot = IntRect(p.x.roundToInt(), p.y.roundToInt(), p.x.roundToInt() + it.size.width, p.y.roundToInt() + it.size.height)
             })
-            ControlPanel(ui, edit, remember { engine.films() }, onDrag = { dragging = it })
+            ControlPanel(ui, edit, remember { engine.films() }, still = { zoom.zoomed }, onDrag = { dragging = it })
         }
 
         Box(
             Modifier.offset { IntOffset(slot.left, slot.top) }
                 .size(with(density) { slot.width.toDp() }, with(density) { slot.height.toDp() })
-                .clipToBounds()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .clipToBounds(),
             contentAlignment = Alignment.Center,
         ) {
+            val inset = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             val bmp = versionBmp ?: frame?.bmp
             if (bmp != null) {
                 val painter = croppedPainter(bmp, frame?.n ?: 0, edit.crop)
@@ -379,22 +379,25 @@ fun Editor(
                             if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
                         }
                     },
+                    inset = inset,
                 )
             }
-            if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
-            if (frame != null) Box(
-                Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
-                    .background(Palette.glass)
-                    .semantics { contentDescription = "Segure para ver a original" }
-                    .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.compare, Palette.ink) }
-            if (holding) Tag(if (loadingVersion) "Carregando a original…" else "Original", Palette.ink, Palette.onInk,
-                Modifier.align(Alignment.TopStart).padding(10.dp))
-            toast?.let {
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
-                    .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Txt(it, Ty.label, color = Palette.onInk)
+            Box(Modifier.fillMaxSize().padding(inset), contentAlignment = Alignment.Center) {
+                if (frame == null && busy) Txt("Abrindo…", Ty.label, color = Palette.muted)
+                if (frame != null) Box(
+                    Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp).clip(CircleShape)
+                        .background(Palette.glass)
+                        .semantics { contentDescription = "Segure para ver a original" }
+                        .pointerInput(Unit) { detectTapGestures(onPress = { holding = true; tryAwaitRelease(); holding = false }) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.compare, Palette.ink) }
+                if (holding) Tag(if (loadingVersion) "Carregando a original…" else "Original", Palette.ink, Palette.onInk,
+                    Modifier.align(Alignment.TopStart).padding(10.dp))
+                toast?.let {
+                    Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50))
+                        .background(Palette.ink).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Txt(it, Ty.label, color = Palette.onInk)
+                    }
                 }
             }
         }
@@ -477,14 +480,14 @@ private suspend fun LazyListState.center(index: Int) {
 /**
  * The section tabs, with "Tudo" for every control of the engine by stage, over a list of the
  * section's controls. While a finger drags one control, the panel keeps only that control, so
- * the photo gets the room.
+ * the photo gets the room; `still` keeps the whole panel, so a zoomed photo stays in place.
  */
 @Composable
-private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, onDrag: (Boolean) -> Unit) {
+private fun ControlPanel(ui: EditorUi, edit: EditState, films: List<String>, still: () -> Boolean, onDrag: (Boolean) -> Unit) {
     var held by remember { mutableStateOf<String?>(null) }
     var collapsed by remember { mutableStateOf(false) }
     LaunchedEffect(held) {
-        if (held != null) { delay(COLLAPSE_AFTER_MS); collapsed = true } else { delay(EXPAND_AFTER_MS); collapsed = false }
+        if (held != null) { delay(COLLAPSE_AFTER_MS); collapsed = !still() } else { delay(EXPAND_AFTER_MS); collapsed = false }
     }
     val scroll = rememberScrollState()
     // the list shrinks to one control while collapsed, which scrolls it to the top; where it

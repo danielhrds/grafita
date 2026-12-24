@@ -3,8 +3,10 @@ package io.github.danielhrds.grafita.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
@@ -65,7 +68,8 @@ class ZoomDetail {
 /**
  * The photo, zoomable. Once a zoom rests past what `painter` has pixels for, the part on screen
  * is asked for in `detail` and drawn over the photo when it comes. A null `detail` leaves the
- * photo as it is; a new `key` (another crop) drops the detail there is. `modifier` goes after
+ * photo as it is; a new `key` (another crop) drops the detail there is. `inset` is the room
+ * around the photo at rest, which a zoom fills up to the parent's edges. `modifier` goes after
  * the zoom, so clips and taps follow the photo.
  */
 @Composable
@@ -76,6 +80,7 @@ fun ZoomablePhoto(
     key: Any?,
     detail: ZoomDetail?,
     modifier: Modifier = Modifier,
+    inset: PaddingValues = PaddingValues(0.dp),
 ) {
     val ratio = painter.intrinsicSize.width / painter.intrinsicSize.height
     // where the photo sits in its parent and its size, before the zoom is applied
@@ -87,8 +92,8 @@ fun ZoomablePhoto(
         snapshotFlow { Triple(zoom.scale, zoom.offset, placed) }.collectLatest { (scale, offset, at) ->
             if (at == null) return@collectLatest
             val (pos, size, parent) = at
-            // nothing to add while the photo's own pixels cover the screen
-            if (scale * size.width <= pixels * 1.1f) { detail.clear(); return@collectLatest }
+            // nothing to add at rest or while the photo's own pixels cover the screen
+            if (!zoom.zoomed || scale * size.width <= pixels * 1.1f) { detail.clear(); return@collectLatest }
             delay(SETTLE_MS)
             val area = visible(pos, size, parent, scale, offset) ?: return@collectLatest
             val there = detail.wanted
@@ -105,7 +110,7 @@ fun ZoomablePhoto(
         }
     }
     Box(
-        Modifier.aspectRatio(ratio)
+        Modifier.padding(inset).aspectRatio(ratio)
             .onPlaced { c ->
                 val parent = c.parentLayoutCoordinates?.size ?: c.size
                 placed = Triple(c.positionInParent(), c.size, parent)
