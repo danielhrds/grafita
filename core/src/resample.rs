@@ -11,39 +11,42 @@ use crate::parallel::{for_chunks, for_parts};
 /// running sums of float32 samples are exact, so the order of additions does not matter.
 #[inline(always)]
 fn box_row<const C: usize>(src: &[f32], dst: &mut [f32], r: usize) {
-    let w = src.len() / C;
+    let (src, dst) = (src.as_chunks::<C>().0, dst.as_chunks_mut::<C>().0);
+    let w = src.len();
     let norm = 1.0 / (2 * r + 1) as f64;
     let last = w - 1;
-    let px = |x: usize| -> [f64; C] {
-        let p: &[f32; C] = src[x * C..x * C + C].try_into().unwrap();
-        p.map(|v| v as f64)
-    };
     let mut sum = [0.0f64; C];
     for k in 0..=2 * r {
-        let v = px(k.saturating_sub(r).min(last));
+        let v = &src[k.saturating_sub(r).min(last)];
         for c in 0..C {
-            sum[c] += v[c];
+            sum[c] += v[c] as f64;
         }
     }
-    let out = dst.as_chunks_mut::<C>().0;
+    let mut step = |o: &mut [f32; C], add: &[f32; C], sub: &[f32; C]| {
+        for c in 0..C {
+            o[c] = (sum[c] * norm) as f32;
+        }
+        for c in 0..C {
+            sum[c] += add[c] as f64 - sub[c] as f64;
+        }
+    };
     // interior: no clamping
     let lo = r.min(w);
     let hi = w.saturating_sub(r + 1).max(lo);
-    let mut step = |x: usize, add: usize, sub: usize, sum: &mut [f64; C]| {
-        out[x] = sum.map(|s| (s * norm) as f32);
-        let (a, b) = (px(add), px(sub));
-        for c in 0..C {
-            sum[c] += a[c] - b[c];
-        }
-    };
     for x in 0..lo {
-        step(x, (x + r + 1).min(last), 0, &mut sum);
+        step(&mut dst[x], &src[(x + r + 1).min(last)], &src[0]);
     }
-    for x in lo..hi {
-        step(x, x + r + 1, x - r, &mut sum);
+    if lo < hi {
+        for ((o, a), b) in dst[lo..hi].iter_mut().zip(&src[lo + r + 1..]).zip(src) {
+            step(o, a, b);
+        }
     }
     for x in hi..w {
-        step(x, (x + r + 1).min(last), x.saturating_sub(r), &mut sum);
+        step(
+            &mut dst[x],
+            &src[(x + r + 1).min(last)],
+            &src[x.saturating_sub(r)],
+        );
     }
 }
 
