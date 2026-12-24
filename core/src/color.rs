@@ -3,7 +3,7 @@
 //! written with the digits Python prints for them.
 #![allow(clippy::excessive_precision)]
 
-use std::sync::LazyLock;
+use crate::simd::F4;
 
 pub type M3 = [[f32; 3]; 3];
 
@@ -57,64 +57,6 @@ pub fn mul(m: &M3, v: [f32; 3]) -> [f32; 3] {
 #[inline(always)]
 pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// A function of [0, 1] sampled at 2^16 + 1 points and read back with linear interpolation.
-/// The sRGB curves are smooth enough there that the error stays under 1e-6 (a 4000th of an 8-bit level).
-pub struct Curve(Vec<f32>);
-
-const CURVE_STEPS: usize = 1 << 16;
-
-impl Curve {
-    pub fn new(f: impl Fn(f64) -> f64) -> Self {
-        Self(
-            (0..=CURVE_STEPS)
-                .map(|i| f(i as f64 / CURVE_STEPS as f64) as f32)
-                .collect(),
-        )
-    }
-
-    /// Value at `x`, clamped to [0, 1].
-    #[inline(always)]
-    pub fn at(&self, x: f32) -> f32 {
-        let p = x.clamp(0.0, 1.0) * CURVE_STEPS as f32;
-        let i = (p as usize).min(CURVE_STEPS - 1);
-        let t = p - i as f32;
-        // SAFETY: i + 1 <= CURVE_STEPS and the table has CURVE_STEPS + 1 entries.
-        let (a, b) = unsafe { (*self.0.get_unchecked(i), *self.0.get_unchecked(i + 1)) };
-        a + t * (b - a)
-    }
-}
-
-static EOTF: LazyLock<Curve> = LazyLock::new(|| {
-    Curve::new(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    })
-});
-static OETF: LazyLock<Curve> = LazyLock::new(|| {
-    Curve::new(|x| {
-        if x <= 0.003_130_8 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    })
-});
-
-/// sRGB decoding of a value clamped to [0, 1], from a table.
-#[inline(always)]
-pub fn eotf(v: f32) -> f32 {
-    EOTF.at(v)
-}
-
-/// sRGB encoding of a value clamped to [0, 1], from a table.
-#[inline(always)]
-pub fn oetf(x: f32) -> f32 {
-    OETF.at(x)
 }
 
 /// Cube root, negatives included: bit-level first guess and two Halley steps (within 2 ulp).
@@ -171,11 +113,60 @@ pub fn oklab_to_linear(lab: [f32; 3]) -> [f32; 3] {
     )
 }
 
+#[inline(always)]
+pub fn mul4(m: &M3, v: [F4; 3]) -> [F4; 3] {
+    [dot4(v, m[0]), dot4(v, m[1]), dot4(v, m[2])]
+}
+
+#[inline(always)]
+pub fn dot4(v: [F4; 3], k: [f32; 3]) -> F4 {
+    v[2].mul_add(k[2], v[1].mul_add(k[1], v[0] * k[0]))
+}
+
+/// [`srgb_eotf`] of values clamped to [0, 1].
+#[inline(always)]
+pub fn eotf4(v: F4) -> F4 {
+    let v = v.clamp(0.0, 1.0);
+    let curve = ((v + 0.055) * (1.0 / 1.055)).powf(2.4);
+    v.le(0.04045).select(v * (1.0 / 12.92), curve)
+}
+
+/// [`srgb_oetf`] of values clamped to [0, 1].
+#[inline(always)]
+pub fn oetf4(x: F4) -> F4 {
+    let x = x.clamp(0.0, 1.0);
+    let curve = x.max(1e-6).powf(1.0 / 2.4).mul_add(1.055, -0.055);
+    x.le(0.003_130_8).select(x * 12.92, curve)
+}
+
+#[inline(always)]
+fn lms_to_oklab4(l: [F4; 3]) -> [F4; 3] {
+    mul4(&OKLAB_M2, [l[0].cbrt(), l[1].cbrt(), l[2].cbrt()])
+}
+
+/// [`linear_to_oklab`] of values of 0 and up.
+#[inline(always)]
+pub fn linear_to_oklab4(lin: [F4; 3]) -> [F4; 3] {
+    lms_to_oklab4(mul4(&SRGB_TO_LMS, lin))
+}
+
+#[inline(always)]
+pub fn oklab_to_linear4(lab: [F4; 3]) -> [F4; 3] {
+    let q = mul4(&OKLAB_M2_INV, lab);
+    let cube = |v: F4| v * v * v;
+    mul4(&LMS_TO_SRGB, [cube(q[0]), cube(q[1]), cube(q[2])])
+}
+
 /// Oklab of scene-linear ACEScg in sRGB primaries, negatives kept (they still have a hue).
 #[inline(always)]
-pub fn scene_oklab(ws: [f32; 3]) -> [f32; 3] {
-    let l = mul(&ACESCG_TO_LMS_SRGB, ws);
-    mul(&OKLAB_M2, [cbrt(l[0]), cbrt(l[1]), cbrt(l[2])])
+pub fn scene_oklab4(ws: [F4; 3]) -> [F4; 3] {
+    lms_to_oklab4(mul4(&ACESCG_TO_LMS_SRGB, ws))
+}
+
+#[inline(always)]
+pub fn smoothstep4(lo: f32, hi: f32, x: F4) -> F4 {
+    let t = ((x - lo) * (1.0 / (hi - lo))).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[inline(always)]
@@ -208,16 +199,27 @@ mod tests {
     }
 
     #[test]
-    fn tables_and_cbrt_match_the_exact_functions() {
-        for i in 0..=100_000 {
-            let v = i as f32 / 100_000.0;
-            assert!((eotf(v) - srgb_eotf(v)).abs() < 1e-6, "{v}");
-            assert!(
-                (oetf(v) - srgb_oetf(v)).abs() < 1e-6,
-                "{v}: {}",
-                oetf(v) - srgb_oetf(v)
-            );
+    fn four_at_a_time_match_one_at_a_time() {
+        for i in 0..=25_000 {
+            let v: [f32; 4] = std::array::from_fn(|k| (4 * i + k) as f32 / 100_003.0);
+            let (lin, enc) = (eotf4(F4::load(&v)).array(), oetf4(F4::load(&v)).array());
+            for k in 0..4 {
+                assert!((lin[k] - srgb_eotf(v[k])).abs() < 1e-6, "{}", v[k]);
+                assert!((enc[k] - srgb_oetf(v[k])).abs() < 1e-6, "{}", v[k]);
+            }
+            let rgb = [v[0], v[3] * v[1], 0.3];
+            let lab = linear_to_oklab4(rgb.map(F4::from));
+            let back = oklab_to_linear4(lab);
+            let (want, want_back) = (linear_to_oklab(rgb), oklab_to_linear(linear_to_oklab(rgb)));
+            for c in 0..3 {
+                assert!((lab[c].array()[0] - want[c]).abs() < 2e-6);
+                assert!((back[c].array()[0] - want_back[c]).abs() < 1e-5);
+            }
         }
+    }
+
+    #[test]
+    fn cbrt_matches_the_exact_function() {
         for e in -60..60 {
             for m in [1.0f32, 1.3, 1.7, 1.9] {
                 let x = m * 2f32.powi(e) * if e % 2 == 0 { 1.0 } else { -1.0 };

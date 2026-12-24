@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::couplers::Couplers;
 use crate::image::Image;
 use crate::parallel::for_chunks;
+use crate::simd::{F4, LANES};
 
 #[derive(Clone, Debug)]
 pub struct Lut3D {
@@ -80,23 +81,34 @@ impl Lut3D {
         Ok(lut)
     }
 
+    /// Grid point below and fraction past it of four values of a channel.
     #[inline(always)]
-    fn coord(&self, v: f32) -> (usize, f32) {
+    fn coord(&self, v: F4) -> ([i32; 4], [f32; 4]) {
         let lo = self.grey * self.ev_min.exp2();
-        let x = (v.max(lo) / self.grey).log2();
+        let x = (v.max(lo) * (1.0 / self.grey)).log2();
         let top = (self.size - 1) as f32;
         let t = ((x - self.ev_min) * (top / (self.ev_max - self.ev_min))).clamp(0.0, top);
-        let i = (t as usize).min(self.size - 2);
-        (i, t - i as f32)
+        let (i, whole) = t.min(top - 0.5).floor_index();
+        (i, (t - whole).array())
     }
 
-    /// Table output for one scene-linear pixel.
+    /// Table output for four scene-linear pixels, each as its RGB and one value to ignore.
     #[inline(always)]
-    pub fn lookup(&self, rgb: [f32; 3]) -> [f32; 3] {
+    fn lookup(&self, rgb: [F4; 3]) -> [F4; 4] {
+        let ((i, fr), (j, fg), (k, fb)) =
+            (self.coord(rgb[0]), self.coord(rgb[1]), self.coord(rgb[2]));
+        let one = |p: usize| {
+            self.interpolate(
+                [i[p] as usize, j[p] as usize, k[p] as usize],
+                [fr[p], fg[p], fb[p]],
+            )
+        };
+        [one(0), one(1), one(2), one(3)]
+    }
+
+    #[inline(always)]
+    fn interpolate(&self, [i, j, k]: [usize; 3], [fr, fg, fb]: [f32; 3]) -> F4 {
         let n = self.size;
-        let (i, fr) = self.coord(rgb[0]);
-        let (j, fg) = self.coord(rgb[1]);
-        let (k, fb) = self.coord(rgb[2]);
         let base = (i * n + j) * n + k;
         let (sr, sg, sb) = (n * n, n, 1);
         // largest fraction first; ties keep r before g before b
@@ -115,18 +127,9 @@ impl Lut3D {
         } else {
             (fb, fg, fr, sb, sb + sg)
         };
-        let far = sr + sg + sb;
-        let t = &self.table;
-        let at = |off: usize, c: usize| {
-            // SAFETY: base indexes a cube whose far corner (base + far) is inside the table,
-            // since every axis index is at most size - 2.
-            unsafe { *t.get_unchecked(3 * (base + off) + c) }
-        };
-        let mut out = [0.0f32; 3];
-        for (c, o) in out.iter_mut().enumerate() {
-            *o = (1.0 - a) * at(0, c) + (a - b) * at(o1, c) + (b - d) * at(o2, c) + d * at(far, c);
-        }
-        out
+        let at = |off: usize| F4::at(&self.table, 3 * (base + off));
+        let near = at(o1).mul_add(a - b, at(0) * (1.0 - a));
+        at(sr + sg + sb).mul_add(d, at(o2).mul_add(b - d, near))
     }
 
     pub fn apply(&self, img: &Image) -> Image {
@@ -139,13 +142,18 @@ impl Lut3D {
         let row = width * 3;
         for_chunks(&mut out, row, |start, dst| {
             let src = &src[start..start + dst.len()];
-            for (s, d) in src
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(dst.as_chunks_mut::<3>().0)
-            {
-                *d = self.lookup(*s);
+            for i in (0..src.len() / 3).step_by(LANES) {
+                for (p, v) in self.lookup(F4::px_at(src, i)).into_iter().enumerate() {
+                    // the value past the pixel is written over by the next one
+                    let at = (3 * (i + p)).min(dst.len());
+                    match dst[at..].first_chunk_mut::<4>() {
+                        Some(d) => v.put(d),
+                        None => {
+                            let d = &mut dst[at..];
+                            d.copy_from_slice(&v.array()[..d.len()]);
+                        }
+                    }
+                }
             }
         });
         out
@@ -170,28 +178,31 @@ mod tests {
         Lut3D::new(n, -8.0, 8.0, 0.18, t)
     }
 
+    fn one(lut: &Lut3D, rgb: [f32; 3]) -> Vec<f32> {
+        lut.apply_rows(&rgb, 1)
+    }
+
     #[test]
     fn separable_table_is_reproduced_exactly() {
         let lut = ramp(17);
         for &v in &[0.18f32, 0.05, 1.7, 10.0] {
             let want = ((v / 0.18).log2() + 8.0) / 16.0;
-            for out in lut
-                .lookup([v, v * 0.5, v * 2.0])
+            for out in one(&lut, [v, v * 0.5, v * 2.0])
                 .iter()
                 .zip([1.0f32, 0.5, 2.0])
             {
                 let expect = ((v * out.1 / 0.18).log2() + 8.0) / 16.0;
                 assert!((out.0 - expect).abs() < 1e-5, "{} vs {}", out.0, expect);
             }
-            assert!((lut.lookup([v; 3])[0] - want).abs() < 1e-5);
+            assert!((one(&lut, [v; 3])[0] - want).abs() < 1e-5);
         }
     }
 
     #[test]
     fn out_of_range_clamps() {
         let lut = ramp(9);
-        assert_eq!(lut.lookup([0.0; 3]), [0.0; 3]);
-        assert_eq!(lut.lookup([1e9; 3]), [1.0; 3]);
+        assert_eq!(one(&lut, [0.0; 3]), [0.0; 3]);
+        assert_eq!(one(&lut, [1e9; 3]), [1.0; 3]);
     }
 
     #[test]
@@ -212,14 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn apply_matches_lookup_on_every_pixel() {
+    fn a_pixel_does_not_depend_on_its_place() {
         let lut = ramp(9);
         let data: Vec<f32> = (0..7 * 5 * 3).map(|i| 0.01 * (i as f32 + 1.0)).collect();
         let img = Image::from_vec(7, 5, data);
         let out = lut.apply(&img);
         for p in 0..img.pixels() {
             let s = &img.data[3 * p..3 * p + 3];
-            assert_eq!(&out.data[3 * p..3 * p + 3], &lut.lookup([s[0], s[1], s[2]]));
+            assert_eq!(out.data[3 * p..3 * p + 3], one(&lut, [s[0], s[1], s[2]]));
         }
     }
 }

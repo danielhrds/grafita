@@ -1,15 +1,9 @@
 //! DIR couplers: the spatial part of development inhibition (see the reference engine's
 //! `render/couplers.py`).
 //!
-//! Where a film layer develops it releases inhibitors that slow development in itself and in the
-//! other layers. The film table already holds the per-pixel version: each pixel is inhibited by
-//! its own density. In film the inhibitors diffuse first, so a pixel is inhibited by the density
-//! around it. On flat areas the two agree; across an edge the bright side is held back less and
-//! the dark side more, which raises fine contrast and separates neighbouring colours.
-//!
-//! The step shifts the exposure the table receives so that the table's own per-pixel inhibition
-//! plus the shift add up to the spread inhibition. The spread is a Gaussian of
-//! `couplers_radius` plus an exponential tail, which is blurred on a reduced copy.
+//! The film table holds the per-pixel inhibition; this step shifts the exposure the table
+//! receives so that it adds up to the inhibition spread over the area around each pixel (a
+//! Gaussian of `couplers_radius` plus an exponential tail, blurred on a reduced copy).
 //!
 //! The film is described by a `DIRC` block after the table in the `.ilut` file (little endian):
 //! magic `DIRC`, version u32 (1), points u32 n, log10 exposure of the first and last point f32,
@@ -22,12 +16,14 @@ use std::io;
 use std::ops::Range;
 
 use crate::buf;
+use crate::color::mul4;
 use crate::image::{Image, Part};
-use crate::parallel::{for_chunks, map_px};
+use crate::parallel::{for_chunks, map_rgb};
 use crate::params::Params;
 use crate::resample::{
     Filter, Resizer, blur_with, gaussian_blur, reduce_ch, sampled_gaussian_weights,
 };
+use crate::simd::F4;
 
 /// 2D exponential exp(-r/l) as two Gaussians: (weight, sigma / l).
 const EXP_AS_GAUSSIANS: [(f32, f64); 2] = [(0.6235, 0.9401), (0.3765, 2.5177)];
@@ -41,7 +37,7 @@ type M3 = [[f32; 3]; 3];
 const LOG2_10: f32 = std::f32::consts::LOG2_10;
 
 #[inline(always)]
-fn log10(v: f32) -> f32 {
+fn log10(v: F4) -> F4 {
     v.log2() * std::f32::consts::LOG10_2
 }
 
@@ -58,10 +54,6 @@ pub struct Couplers {
     curves: Vec<[f32; 3]>,
     slopes: Vec<[f32; 3]>,
     dmax: [f32; 3],
-}
-
-fn mul(m: &M3, v: [f32; 3]) -> [f32; 3] {
-    [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
 }
 
 fn det(m: &M3) -> f32 {
@@ -84,23 +76,35 @@ fn inverse(m: &M3) -> Option<M3> {
     ])
 }
 
-/// `x` with `m x = b`, by Cramer's rule.
 #[inline(always)]
-fn solve(m: &M3, b: [f32; 3]) -> Option<[f32; 3]> {
-    let d = det(m);
-    if d.abs() < 1e-12 {
-        return None;
-    }
-    let inv = 1.0 / d;
-    let col = |c: usize| {
-        let mut n = *m;
-        for r in 0..3 {
-            n[r][c] = b[r];
-        }
-        det(&n) * inv
-    };
-    Some([col(0), col(1), col(2)])
+fn cross(a: [F4; 3], b: [F4; 3]) -> [F4; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
+
+#[inline(always)]
+fn dot(a: [F4; 3], b: [F4; 3]) -> F4 {
+    a[2].mul_add(b[2], a[1].mul_add(b[1], a[0] * b[0]))
+}
+
+/// `x` with `m x = b` for the matrix of columns `m`, by Cramer's rule; 0 where it is singular.
+#[inline(always)]
+fn solve(m: [[F4; 3]; 3], b: [F4; 3]) -> [F4; 3] {
+    let c = cross(m[1], m[2]);
+    let d = dot(m[0], c);
+    let inv = d.abs().lt(1e-12).select(0.0, 1.0 / d);
+    [
+        dot(b, c) * inv,
+        dot(m[0], cross(b, m[2])) * inv,
+        dot(m[0], cross(m[1], b)) * inv,
+    ]
+}
+
+/// Grid points below and fractions past them of each layer's log exposure in four pixels.
+type Grid = [([i32; 4], F4); 3];
 
 impl Couplers {
     /// A `DIRC` block, exactly `b`.
@@ -159,71 +163,82 @@ impl Couplers {
         })
     }
 
-    /// Grid point below and fraction past it of each layer's log exposure, clamped to the ends.
+    /// The [`Grid`] place of each layer's log exposure, clamped to the ends.
     #[inline(always)]
-    fn grid(&self, l: [f32; 3]) -> [(usize, f32); 3] {
-        let n = self.curves.len();
-        let top = (n - 1) as f32;
-        l.map(|v| {
+    fn grid(&self, l: [F4; 3]) -> Grid {
+        let top = (self.curves.len() - 1) as f32;
+        let one = |v: F4| {
             let t = ((v - self.log_e0) * self.per_step).clamp(0.0, top);
-            let i = (t as usize).min(n - 2);
-            (i, t - i as f32)
-        })
+            let (i, whole) = t.min(top - 0.5).floor_index();
+            (i, t - whole)
+        };
+        [one(l[0]), one(l[1]), one(l[2])]
     }
 
     #[inline(always)]
-    fn at(table: &[[f32; 3]], g: [(usize, f32); 3]) -> [f32; 3] {
-        [0, 1, 2].map(|c| {
-            let (i, fr) = g[c];
-            table[i][c] + fr * (table[i + 1][c] - table[i][c])
-        })
+    fn at(table: &[[f32; 3]], g: &Grid) -> [F4; 3] {
+        let one = |c: usize| {
+            let (i, fr) = &g[c];
+            let (mut a, mut b) = ([0f32; 4], [0f32; 4]);
+            for k in 0..4 {
+                let i = i[k] as usize;
+                (a[k], b[k]) = (table[i][c], table[i + 1][c]);
+            }
+            let (a, b) = (F4::load(&a), F4::load(&b));
+            fr.mul_add(b - a, a)
+        };
+        [one(0), one(1), one(2)]
     }
 
     #[inline(always)]
-    fn layers(&self, px: [f32; 3]) -> [f32; 3] {
-        mul(&self.a, px).map(|v| v.max(1e-10))
+    fn layers(&self, px: [F4; 3]) -> [F4; 3] {
+        let v = mul4(&self.a, px);
+        [v[0].max(1e-10), v[1].max(1e-10), v[2].max(1e-10)]
     }
 
     /// Per-pixel inhibition each layer receives, in log10 exposure.
     #[inline(always)]
-    fn inhibitor_log(&self, l: [f32; 3]) -> [f32; 3] {
-        self.inhibitor_at(self.grid(l))
-    }
-
-    #[inline(always)]
-    fn inhibitor_at(&self, g: [(usize, f32); 3]) -> [f32; 3] {
+    fn inhibitor_at(&self, g: &Grid) -> [F4; 3] {
         let mut d = Self::at(&self.curves, g);
         if self.positive {
-            d = [0, 1, 2].map(|c| self.dmax[c] - d[c]);
+            d = [
+                self.dmax[0] - d[0],
+                self.dmax[1] - d[1],
+                self.dmax[2] - d[2],
+            ];
         }
-        [0, 1, 2].map(|m| d[0] * self.m[0][m] + d[1] * self.m[1][m] + d[2] * self.m[2][m])
+        let m = &self.m;
+        let to = |k: usize| d[2].mul_add(m[2][k], d[1].mul_add(m[1][k], d[0] * m[0][k]));
+        [to(0), to(1), to(2)]
     }
 
     /// The pixel `px`, whose own inhibition is `c`, with its inhibition spread as `spread`
     /// (same units as [`inhibitor_rows`]).
     #[inline(always)]
-    fn shift(&self, px: [f32; 3], c: [f32; 3], spread: [f32; 3], amount: f32) -> [f32; 3] {
+    fn shift(&self, px: [F4; 3], c: [F4; 3], spread: [F4; 3], amount: f32) -> [F4; 3] {
         let layer = self.layers(px);
-        let l = layer.map(log10);
-        let want = [0, 1, 2].map(|k| amount * (c[k] - spread[k]));
+        let l = [log10(layer[0]), log10(layer[1]), log10(layer[2])];
+        let want = |k: usize| amount * (c[k] - spread[k]);
+        let want = [want(0), want(1), want(2)];
         // the table inhibits by the density of the exposure it is given, so a shift also moves
         // its own inhibition: solve shift - (c(l + shift) - c(l)) = want by Newton
         let sign = if self.positive { -1.0 } else { 1.0 };
         let mut s = want;
         for _ in 0..NEWTON_STEPS {
-            let g = self.grid([0, 1, 2].map(|k| l[k] + s[k]));
-            let c1 = self.inhibitor_at(g);
-            let r = [0, 1, 2].map(|k| want[k] + c1[k] - c[k] - s[k]);
-            let slope = Self::at(&self.slopes, g).map(|v| sign * v);
+            let g = self.grid([l[0] + s[0], l[1] + s[1], l[2] + s[2]]);
+            let c1 = self.inhibitor_at(&g);
+            let r = |k: usize| want[k] + c1[k] - c[k] - s[k];
+            let slope = Self::at(&self.slopes, &g);
             // d c_m / d s_k = slope_k M[k][m]
-            let jac: M3 = [0, 1, 2]
-                .map(|m| [0, 1, 2].map(|k| (m == k) as i32 as f32 - slope[k] * self.m[k][m]));
-            let Some(d) = solve(&jac, r) else { break };
-            s = [0, 1, 2].map(|k| s[k] + d[k]);
+            let jac =
+                |k: usize, m: usize| (m == k) as i32 as f32 - slope[k] * (sign * self.m[k][m]);
+            let col = |k: usize| [jac(k, 0), jac(k, 1), jac(k, 2)];
+            let d = solve([col(0), col(1), col(2)], [r(0), r(1), r(2)]);
+            s = [s[0] + d[0], s[1] + d[1], s[2] + d[2]];
         }
-        let delta = [0, 1, 2].map(|k| layer[k] * ((s[k] * LOG2_10).exp2() - 1.0));
-        let back = mul(&self.a_inv, delta);
-        [0, 1, 2].map(|k| px[k] + back[k])
+        let delta = |k: usize| layer[k] * ((s[k] * LOG2_10).exp2() - 1.0);
+        let back = mul4(&self.a_inv, [delta(0), delta(1), delta(2)]);
+        [px[0] + back[0], px[1] + back[1], px[2] + back[2]]
     }
 }
 
@@ -244,7 +259,10 @@ pub fn margin(p: &Params, long: usize) -> usize {
 
 /// Per-pixel inhibition of scene-linear rows, three values a pixel.
 pub fn inhibitor_rows(cp: &Couplers, rows: &[f32]) -> Vec<f32> {
-    map_px::<3, 3, _>(rows, |_, px| cp.inhibitor_log(cp.layers(px).map(log10)))
+    map_rgb(rows, |_, px| {
+        let l = cp.layers(px);
+        cp.inhibitor_at(&cp.grid([log10(l[0]), log10(l[1]), log10(l[2])]))
+    })
 }
 
 /// Size of the blocks the inhibition is averaged over for the tail (1: none).
@@ -394,10 +412,11 @@ fn apply_with(
     let src = &rows[start..core.end * row];
     let b = &blurred[start..core.end * row];
     let own = &c[start..core.end * row];
-    let out = map_px::<3, 3, _>(src, |i, px| {
-        let at = |v: &[f32]| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
-        let spread = [0, 1, 2].map(|k| near * b[3 * i + k] + tail[3 * i + k]);
-        cp.shift(px, at(own), spread, p.couplers_amount)
+    let out = map_rgb(src, |i, px| {
+        let (b, t) = (F4::px_at(b, i), F4::px_at(tail, i));
+        let spread = |k: usize| b[k].mul_add(near, t[k]);
+        let spread = [spread(0), spread(1), spread(2)];
+        cp.shift(px, F4::px_at(own, i), spread, p.couplers_amount)
     });
     buf::give(blurred);
     out

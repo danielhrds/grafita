@@ -2,13 +2,12 @@
 //! engine's `render/finish.py`): soften, saturation, hue, highlight and shadow colour, mid-tone
 //! darkening, shadow opening and an S curve on lightness around a pivot.
 
-use std::sync::LazyLock;
-
-use crate::color::{Curve, eotf, linear_to_oklab, oetf, oklab_to_linear, smoothstep};
+use crate::color::{eotf4, linear_to_oklab4, oetf4, oklab_to_linear4, smoothstep4};
 use crate::image::Image;
-use crate::parallel::update_px;
+use crate::parallel::update_rgb;
 use crate::params::Params;
 use crate::resample::{box_radius, gaussian_blur, gaussian_blur_exact};
+use crate::simd::F4;
 
 /// Oklab chroma from which `finish_shadow_protect` starts sparing a colour, and where it spares
 /// it fully: a grey with a tint stays under the first, a tail light or a sign is past the second.
@@ -18,30 +17,42 @@ const PROTECT_TO: f32 = 0.14;
 pub const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
 const MID_B: f32 = 1.8;
+/// [`shadows_shape`] spells this power out as a cube and a square root.
 const SH_B: f32 = 3.5;
 
-/// Mid-tone darkening shape over lightness, peaking at 1.
-static MID_SHAPE: LazyLock<Curve> = LazyLock::new(|| {
-    let norm = mid_norm() as f64;
-    Curve::new(|t| norm * t.powf(MID_C as f64) * (1.0 - t).powf(MID_B as f64))
-});
+/// Smallest base given to a power, so that 0 comes out as 0 to any precision that shows.
+const TINY: f32 = 1e-20;
 
-/// Shadow opening shape over lightness, L (1 - L)^3.5 scaled to peak at 1 (L 0.22).
+/// Mid-tone darkening shape over lightness, peaking at 1 with `norm` from [`mid_norm`].
 #[inline(always)]
-fn shadows_shape(l: f32) -> f32 {
-    let peak = 1.0 / (1.0 + SH_B);
-    let norm = 1.0 / (peak * (1.0 - peak).powf(SH_B));
+fn mid_shape(l: F4, norm: f32) -> F4 {
     let t = l.clamp(0.0, 1.0);
-    norm * t * (1.0 - t).powf(SH_B)
+    let (lo, hi) = (t.max(TINY).log2(), (1.0 - t).max(TINY).log2());
+    norm * (lo * MID_C + hi * MID_B).exp2()
+}
+
+/// Shadow opening shape over lightness, L (1 - L)^3.5 scaled to peak at 1 (L 0.22) with `norm`
+/// from [`shadows_norm`].
+#[inline(always)]
+fn shadows_shape(l: F4, norm: f32) -> F4 {
+    let t = l.clamp(0.0, 1.0);
+    let r = 1.0 - t;
+    norm * t * (r * r * r * r.sqrt())
+}
+
+fn shadows_norm() -> f32 {
+    let peak = 1.0 / (1.0 + SH_B);
+    1.0 / (peak * (1.0 - peak).powf(SH_B))
 }
 
 /// Black and white levels on lightness: blacks add b (1 - L)^3, whites add w L^2; the
 /// result is clipped to 0..1, so negative blacks crush the darkest tones to black and positive
 /// whites clip the brightest to white.
 #[inline(always)]
-pub fn levels(l: f32, blacks: f32, whites: f32) -> f32 {
+fn levels(l: F4, blacks: f32, whites: f32) -> F4 {
     let t = l.clamp(0.0, 1.0);
-    (t + blacks * (1.0 - t).powi(3) + whites * t * t).clamp(0.0, 1.0)
+    let r = 1.0 - t;
+    (t + blacks * (r * r * r) + whites * (t * t)).clamp(0.0, 1.0)
 }
 
 fn mid_norm() -> f32 {
@@ -51,13 +62,13 @@ fn mid_norm() -> f32 {
 
 /// Holds 0, 1 and the pivot; slope k = 2^(contrast / 2) at the pivot.
 #[inline(always)]
-pub fn s_curve(l: f32, k: f32, p: f32) -> f32 {
+fn s_curve(l: F4, k: f32, p: f32) -> F4 {
     let t = l.clamp(0.0, 1.0);
-    if t < p {
-        p * (t / p).powf(k)
-    } else {
-        1.0 - (1.0 - p) * ((1.0 - t) / (1.0 - p)).powf(k)
-    }
+    let low = t.lt(p);
+    // the upper part is the lower one turned about the centre
+    let (d, side) = (low.select(t, 1.0 - t), low.select(p, 1.0 - p));
+    let v = d.le(TINY).select(0.0, side * (d.max(TINY) / side).powf(k));
+    low.select(v, 1.0 - v)
 }
 
 fn tone_active(p: &Params) -> bool {
@@ -144,78 +155,92 @@ pub fn apply_in_place(px: &mut [f32], blur: Option<&[f32]>, p: &Params) {
     if !active(p) {
         return;
     }
-    if let Some(blur) = blur {
-        let s = p.finish_soften;
-        update_px::<3, _>(px, |i, px| {
-            for c in 0..3 {
-                px[c] += s * (blur[i * 3 + c] - px[c]);
-            }
-        });
-    }
+    let soft = |i: usize, v: [F4; 3]| match blur {
+        Some(blur) => {
+            let (b, s) = (F4::px_at(blur, i), p.finish_soften);
+            [
+                v[0] + s * (b[0] - v[0]),
+                v[1] + s * (b[1] - v[1]),
+                v[2] + s * (b[2] - v[2]),
+            ]
+        }
+        None => v,
+    };
     if tone_active(p) {
         let (hs, hc) = (p.finish_hue as f64).to_radians().sin_cos();
         let (hs, hc) = (hs as f32, hc as f32);
         let k = 2f64.powf(p.finish_contrast as f64 / 2.0) as f32;
-        let mid = (p.finish_mid_darken > 0.0).then(|| &*MID_SHAPE);
-        update_px::<3, _>(px, |_, px| {
-            let mut lab = linear_to_oklab(px.map(eotf));
+        let (mid, open) = (mid_norm(), shadows_norm());
+        update_rgb(px, |i, v| {
+            let v = soft(i, v);
+            let mut lab = linear_to_oklab4([eotf4(v[0]), eotf4(v[1]), eotf4(v[2])]);
             let l = lab[0];
-            if p.finish_saturation != 1.0 {
-                lab[1] *= p.finish_saturation;
-                lab[2] *= p.finish_saturation;
-            }
+            lab[1] = lab[1] * p.finish_saturation;
+            lab[2] = lab[2] * p.finish_saturation;
             if p.finish_hue != 0.0 {
                 let (a, b) = (lab[1], lab[2]);
                 lab[1] = a * hc - b * hs;
                 lab[2] = a * hs + b * hc;
             }
             if p.finish_highlight_warmth != 0.0 {
-                lab[2] += p.finish_highlight_warmth * smoothstep(0.55, 0.85, l);
+                lab[2] = lab[2] + p.finish_highlight_warmth * smoothstep4(0.55, 0.85, l);
             }
             if p.finish_shadow_warmth != 0.0 || p.finish_shadow_tint != 0.0 {
                 let reach = p.finish_shadow_reach;
-                let mut w = 1.0 - smoothstep(0.1 + (reach - 0.5), reach, l);
+                let mut w = 1.0 - smoothstep4(0.1 + (reach - 0.5), reach, l);
                 if p.finish_shadow_protect > 0.0 {
-                    let c = lab[1].hypot(lab[2]);
-                    w *= 1.0 - p.finish_shadow_protect * smoothstep(PROTECT_FROM, PROTECT_TO, c);
+                    let c = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+                    let spared = smoothstep4(PROTECT_FROM, PROTECT_TO, c);
+                    w = w * (1.0 - p.finish_shadow_protect * spared);
                 }
-                lab[1] += p.finish_shadow_tint * w;
-                lab[2] += p.finish_shadow_warmth * w;
+                lab[1] = lab[1] + p.finish_shadow_tint * w;
+                lab[2] = lab[2] + p.finish_shadow_warmth * w;
             }
-            if let Some(mid) = &mid {
-                lab[0] = l - p.finish_mid_darken * mid.at(l);
+            if p.finish_mid_darken > 0.0 {
+                lab[0] = l - p.finish_mid_darken * mid_shape(l, mid);
             }
             if p.finish_shadows != 0.0 {
-                lab[0] += p.finish_shadows * shadows_shape(lab[0]);
+                lab[0] = lab[0] + p.finish_shadows * shadows_shape(lab[0], open);
             }
             if p.finish_blacks != 0.0 || p.finish_whites != 0.0 {
                 let before = lab[0];
                 let after = levels(before, p.finish_blacks, p.finish_whites);
-                if after < before && before > 0.0 {
-                    lab[1] *= after / before;
-                    lab[2] *= after / before;
-                }
-                lab[0] = after;
+                let kept = after.lt(before).select(after / before.max(TINY), 1.0);
+                let kept = before.le(0.0).select(1.0, kept);
+                lab = [after, lab[1] * kept, lab[2] * kept];
             }
             if p.finish_contrast != 0.0 {
                 lab[0] = s_curve(lab[0], k, p.finish_pivot);
             }
-            *px = oklab_to_linear(lab).map(oetf);
+            let out = oklab_to_linear4(lab);
+            [oetf4(out[0]), oetf4(out[1]), oetf4(out[2])]
         });
     } else {
-        px.iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        update_rgb(px, |i, v| {
+            let v = soft(i, v);
+            [
+                v[0].clamp(0.0, 1.0),
+                v[1].clamp(0.0, 1.0),
+                v[2].clamp(0.0, 1.0),
+            ]
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::{linear_to_oklab, srgb_eotf};
+
+    fn one(f: impl Fn(F4) -> F4, v: f32) -> f32 {
+        f(v.into()).array()[0]
+    }
 
     /// Reach takes the shadow colour into the midtones, white stays; protection keeps a red
     /// light's hue while a grey still takes the colour.
     #[test]
     fn shadow_reach_and_protection() {
-        let lab = |px: &[f32]| linear_to_oklab([px[0], px[1], px[2]].map(eotf));
+        let lab = |px: &[f32]| linear_to_oklab([px[0], px[1], px[2]].map(srgb_eotf));
         let hue = |l: [f32; 3]| l[2].atan2(l[1]).to_degrees();
         // a mid grey (L about 0.45), a white (L about 0.86), a red light (C about 0.2)
         let img = Image::from_vec(
@@ -254,25 +279,27 @@ mod tests {
     #[test]
     fn s_curve_holds_ends_and_pivot() {
         let k = 2f32.powf(1.0);
+        let at = |v: f32| one(|v| s_curve(v, k, 0.35), v);
         for v in [0.0, 0.35, 1.0] {
-            assert!((s_curve(v, k, 0.35) - v).abs() < 1e-6);
+            assert!((at(v) - v).abs() < 1e-6);
         }
-        assert!(s_curve(0.2, k, 0.35) < 0.2 && s_curve(0.6, k, 0.35) > 0.6);
+        assert!(at(0.2) < 0.2 && at(0.6) > 0.6);
     }
 
     #[test]
     fn mid_darken_peaks_at_one() {
         let n = mid_norm();
         let peak = MID_C / (MID_C + MID_B);
-        let shape = n * peak.powf(MID_C) * (1.0 - peak).powf(MID_B);
-        assert!((shape - 1.0).abs() < 1e-5);
+        assert!((one(|v| mid_shape(v, n), peak) - 1.0).abs() < 1e-5);
+        assert!(one(|v| mid_shape(v, n), 0.0) < 1e-5 && one(|v| mid_shape(v, n), 1.0) < 1e-5);
     }
 
     #[test]
     fn shadows_shape_holds_ends_and_peaks_at_one() {
-        assert_eq!(shadows_shape(0.0), 0.0);
-        assert_eq!(shadows_shape(1.0), 0.0);
-        assert!((shadows_shape(1.0 / 4.5) - 1.0).abs() < 1e-5);
+        let at = |v: f32| one(|v| shadows_shape(v, shadows_norm()), v);
+        assert_eq!(at(0.0), 0.0);
+        assert_eq!(at(1.0), 0.0);
+        assert!((at(1.0 / 4.5) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -293,12 +320,13 @@ mod tests {
 
     #[test]
     fn levels_crush_and_lift_the_ends() {
-        assert_eq!(levels(0.15, -0.4, 0.0), 0.0);
-        assert!((levels(0.0, 0.4, 0.0) - 0.4).abs() < 1e-6);
-        assert!((levels(1.0, -0.4, 0.0) - 1.0).abs() < 1e-6);
-        assert_eq!(levels(0.9, 0.0, 0.3), 1.0);
-        assert!((levels(0.0, 0.0, 0.3)).abs() < 1e-6);
-        assert!((levels(1.0, 0.0, -0.3) - 0.7).abs() < 1e-6);
+        let at = |v: f32, blacks: f32, whites: f32| one(|v| levels(v, blacks, whites), v);
+        assert_eq!(at(0.15, -0.4, 0.0), 0.0);
+        assert!((at(0.0, 0.4, 0.0) - 0.4).abs() < 1e-6);
+        assert!((at(1.0, -0.4, 0.0) - 1.0).abs() < 1e-6);
+        assert_eq!(at(0.9, 0.0, 0.3), 1.0);
+        assert!((at(0.0, 0.0, 0.3)).abs() < 1e-6);
+        assert!((at(1.0, 0.0, -0.3) - 0.7).abs() < 1e-6);
     }
 
     #[test]

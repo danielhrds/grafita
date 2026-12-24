@@ -4,16 +4,17 @@
 //! pushed out of gamut brought back towards grey L 0.5 at constant hue.
 
 use crate::color::{
-    ACESCG_Y, dot, eotf, linear_to_oklab, oetf, oklab_to_linear, scene_oklab, smoothstep,
-    srgb_eotf, wrap,
+    ACESCG_Y, dot4, eotf4, linear_to_oklab, linear_to_oklab4, oetf4, oklab_to_linear4,
+    scene_oklab4, smoothstep4, srgb_eotf,
 };
 use std::sync::OnceLock;
 
 use crate::image::{Image, Part};
 use crate::lut::Lut3D;
-use crate::parallel::{map_px, update_px};
+use crate::parallel::{map_plane, map_px, map_rgb, update_rgb};
 use crate::params::Params;
 use crate::resample::{Filter, Resizer, box_radius, gaussian_blur, gaussian_blur_in_place};
+use crate::simd::{F4, Mask};
 
 const SATURATION_LO: f32 = 0.18;
 const SATURATION_HI: f32 = 0.40;
@@ -29,21 +30,21 @@ const RED_FULL: f32 = 5.0 * std::f32::consts::PI / 180.0;
 const RED_ZERO: f32 = 20.0 * std::f32::consts::PI / 180.0;
 
 #[inline(always)]
-fn saturation(lab: [f32; 3]) -> f32 {
-    lab[1].hypot(lab[2]) / lab[0].max(0.02)
+fn saturation(lab: [F4; 3]) -> F4 {
+    (lab[1] * lab[1] + lab[2] * lab[2]).sqrt() / lab[0].max(0.02)
 }
 
 #[inline(always)]
-fn light_weight(lab: [f32; 3]) -> f32 {
-    smoothstep(SATURATION_LO, SATURATION_HI, saturation(lab))
-        * smoothstep(LIGHTNESS_LO, LIGHTNESS_HI, lab[0])
+fn light_weight(lab: [F4; 3]) -> F4 {
+    smoothstep4(SATURATION_LO, SATURATION_HI, saturation(lab))
+        * smoothstep4(LIGHTNESS_LO, LIGHTNESS_HI, lab[0])
 }
 
 /// Oklab L of the table's neutral axis, sampled at its grid points.
 struct GreyAxis {
     l: Vec<f32>,
-    ev_min: f64,
-    ev_max: f64,
+    ev_min: f32,
+    per_ev: f32,
     floor: f32,
     grey: f32,
 }
@@ -51,7 +52,7 @@ struct GreyAxis {
 impl GreyAxis {
     fn new(lut: &Lut3D) -> Self {
         let n = lut.size;
-        let l = (0..n)
+        let l: Vec<f32> = (0..n)
             .map(|i| {
                 let o = ((i * n + i) * n + i) * 3;
                 let d = [0, 1, 2].map(|c| srgb_eotf(lut.table[o + c].clamp(0.0, 1.0)));
@@ -60,27 +61,26 @@ impl GreyAxis {
             .collect();
         Self {
             l,
-            ev_min: lut.ev_min as f64,
-            ev_max: lut.ev_max as f64,
+            ev_min: lut.ev_min,
+            per_ev: (n - 1) as f32 / (lut.ev_max - lut.ev_min),
             floor: lut.grey * 2f32.powf(lut.ev_min),
             grey: lut.grey,
         }
     }
 
     /// L the table gives a neutral of scene luminance `y` (linear between grid points).
-    fn at(&self, y: f32) -> f32 {
-        let x = (y.max(self.floor) / self.grey).log2() as f64;
-        let n = self.l.len();
-        let pos = (x - self.ev_min) / (self.ev_max - self.ev_min) * (n - 1) as f64;
-        if pos <= 0.0 {
-            return self.l[0];
+    #[inline(always)]
+    fn at(&self, y: F4) -> F4 {
+        let x = (y.max(self.floor) * (1.0 / self.grey)).log2();
+        let top = self.l.len() - 1;
+        let pos = ((x - self.ev_min) * self.per_ev).clamp(0.0, top as f32);
+        let (i, whole) = pos.min(top as f32 - 0.5).floor_index();
+        let (mut a, mut b) = ([0f32; 4], [0f32; 4]);
+        for k in 0..4 {
+            (a[k], b[k]) = (self.l[i[k] as usize], self.l[i[k] as usize + 1]);
         }
-        if pos >= (n - 1) as f64 {
-            return self.l[n - 1];
-        }
-        let i = pos.floor() as usize;
-        let t = pos - i as f64;
-        (self.l[i] as f64 + t * (self.l[i + 1] as f64 - self.l[i] as f64)) as f32
+        let (a, b) = (F4::load(&a), F4::load(&b));
+        a + (pos - whole) * (b - a)
     }
 }
 
@@ -179,28 +179,35 @@ fn hues(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
 }
 
 #[inline(always)]
-fn in_gamut(lin: [f32; 3]) -> bool {
-    lin.iter().all(|&v| (-1e-4..=1.0 + 1e-4).contains(&v))
+fn out_of_gamut(lin: [F4; 3]) -> Mask {
+    let least = lin[0].min(lin[1]).min(lin[2]);
+    let most = lin[0].max(lin[1]).max(lin[2]);
+    // how far past either end of the range
+    F4::from(1e-4).lt((-least).max(most - 1.0))
 }
 
-/// Linear RGB of `lab`, moved towards grey L 0.5 by bisection if outside the gamut.
+/// Linear RGB of `lab`, moved towards grey L 0.5 by bisection where outside the gamut and
+/// `on`.
 #[inline(always)]
-fn fit_gamut(lab: [f32; 3]) -> [f32; 3] {
-    let lin = oklab_to_linear(lab);
-    if in_gamut(lin) {
+fn fit_gamut(lab: [F4; 3], on: Mask) -> [F4; 3] {
+    let lin = oklab_to_linear4(lab);
+    let out = out_of_gamut(lin);
+    if !on.and(out).any() {
         return lin;
     }
-    let toward = |m: f32| [lab[0] * m + GAMUT_L * (1.0 - m), lab[1] * m, lab[2] * m];
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    let toward = |m: F4| [lab[0] * m + GAMUT_L * (1.0 - m), lab[1] * m, lab[2] * m];
+    let (mut lo, mut hi) = (F4::from(0.0), F4::from(1.0));
     for _ in 0..GAMUT_STEPS {
         let mid = 0.5 * (lo + hi);
-        if in_gamut(oklab_to_linear(toward(mid))) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+        let past = out_of_gamut(oklab_to_linear4(toward(mid)));
+        (lo, hi) = (past.select(lo, mid), past.select(mid, hi));
     }
-    oklab_to_linear(toward(lo))
+    let fit = oklab_to_linear4(toward(lo));
+    [
+        out.select(fit[0], lin[0]),
+        out.select(fit[1], lin[1]),
+        out.select(fit[2], lin[2]),
+    ]
 }
 
 pub fn active(p: &Params) -> bool {
@@ -229,7 +236,7 @@ impl Analysis {
     pub fn of_frame(ws: &Image, long: usize) -> Self {
         let (width, height) = (ws.width, ws.height);
         let src = smoothed(&ws.data, width, long);
-        let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
+        let w = map_plane(&src, |_, v| light_weight(v));
         let any = w.iter().any(|&v| v != 0.0);
         Self {
             src,
@@ -271,7 +278,7 @@ impl Drop for Analysis {
 /// Scene Oklab of a `width` pixels wide run of rows, smoothed as for a frame of long side
 /// `long`.
 fn smoothed(rows: &[f32], width: usize, long: usize) -> Vec<f32> {
-    let mut src = map_px::<3, 3, _>(rows, |_, v| scene_oklab(v));
+    let mut src = map_rgb(rows, |_, v| scene_oklab4(v));
     let sigma = SMOOTH * long as f64;
     if sigma >= 0.5 {
         gaussian_blur_in_place(&mut src, width, 3, sigma);
@@ -301,7 +308,7 @@ pub fn analyse_rows(
     let all = smoothed(rows, width, long);
     let src = crate::buf::copy(&all[core.start * width * 3..core.end * width * 3]);
     crate::buf::give(all);
-    let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
+    let w = map_plane(&src, |_, v| light_weight(v));
     (src, w)
 }
 
@@ -350,40 +357,41 @@ pub fn restore_rows(
     if !active(p) {
         return;
     }
-    let src3 = src.as_chunks::<3>().0;
     let grey = (p.light_lift > 0.0).then(|| GreyAxis::new(lut));
     let red_turn = p.light_red_hue.to_radians();
-    let ws3 = ws.as_chunks::<3>().0;
     // Pixels of no weight come back unchanged (the reference converts them to Oklab and back).
-    update_px::<3, _>(out, |i, px| {
-        let wi = w[i];
-        if wi == 0.0 {
-            return;
+    update_rgb(out, |i, px| {
+        let wi = F4::at(w, i);
+        let lit = F4::from(0.0).lt(wi);
+        if !lit.any() {
+            return px;
         }
-        let s = src3[i];
-        let mut lab = linear_to_oklab(px.map(eotf));
-        let mut c = lab[1].hypot(lab[2]);
+        let s = F4::px_at(src, i);
+        let mut lab = linear_to_oklab4([eotf4(px[0]), eotf4(px[1]), eotf4(px[2])]);
+        let mut c = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
         let mut h = lab[2].atan2(lab[1]);
         let mut target = s[2].atan2(s[1]);
-        if let Some(area) = &area {
-            target += p.light_hue_area * wrap(area[i] - target);
+        if let Some(area) = area {
+            target = target + p.light_hue_area * (F4::at(area, i) - target).wrap_angle();
         }
         if p.light_red_hue != 0.0 {
-            let off = wrap(target - RED_HUE).abs();
-            target += red_turn * (1.0 - smoothstep(RED_FULL, RED_ZERO, off));
+            let off = (target - RED_HUE).wrap_angle().abs();
+            target = target + red_turn * (1.0 - smoothstep4(RED_FULL, RED_ZERO, off));
         }
-        h += p.light_hue_keep * wi * wrap(target - h);
-        c *= 1.0 + wi * (p.light_chroma - 1.0);
+        h = h + p.light_hue_keep * wi * (target - h).wrap_angle();
+        c = c * (1.0 + wi * (p.light_chroma - 1.0));
         if let Some(g) = &grey {
-            lab[0] += p.light_lift * wi * (g.at(dot(ws3[i], ACESCG_Y)) - lab[0]).max(0.0);
+            let y = dot4(F4::px_at(ws, i), ACESCG_Y);
+            lab[0] = lab[0] + p.light_lift * wi * (g.at(y) - lab[0]).max(0.0);
         }
         if p.light_floor > 0.0 {
             let floor = p.light_floor * saturation(s) * lab[0].clamp(0.0, 1.0);
-            c += wi * (floor - c).max(0.0);
+            c = c + wi * (floor - c).max(0.0);
         }
-        lab[1] = c * h.cos();
-        lab[2] = c * h.sin();
-        *px = fit_gamut(lab).map(oetf);
+        let (sin, cos) = h.sin_cos();
+        let v = fit_gamut([lab[0], c * cos, c * sin], lit);
+        let done = |c: usize| lit.select(oetf4(v[c]), px[c]);
+        [done(0), done(1), done(2)]
     });
 }
 
@@ -393,12 +401,17 @@ mod tests {
 
     #[test]
     fn fit_gamut_returns_colours_inside() {
+        let all = F4::from(0.0).le(0.0);
+        let fit = |lab: [f32; 3]| fit_gamut(lab.map(F4::from), all).map(|v| v.array()[0]);
         for lab in [[0.85f32, 0.3, 0.05], [0.4, -0.2, -0.3], [0.6, 0.0, 0.0]] {
-            let lin = fit_gamut(lab);
-            assert!(in_gamut(lin), "{lab:?} -> {lin:?}");
+            let lin = fit(lab);
+            assert!(
+                lin.iter().all(|v| (-2e-4..=1.0 + 2e-4).contains(v)),
+                "{lab:?} -> {lin:?}"
+            );
         }
-        let grey = fit_gamut([0.6, 0.0, 0.0]);
-        assert_eq!(grey, oklab_to_linear([0.6, 0.0, 0.0]));
+        let grey = oklab_to_linear4([0.6, 0.0, 0.0].map(F4::from));
+        assert_eq!(fit([0.6, 0.0, 0.0]), grey.map(|v| v.array()[0]));
     }
 
     #[test]

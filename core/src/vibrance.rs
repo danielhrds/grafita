@@ -7,20 +7,21 @@
 use std::sync::Mutex;
 
 use crate::image::Image;
-use crate::parallel::{run, update_px};
+use crate::parallel::{run, update_rgb};
 use crate::params::Params;
+use crate::simd::F4;
 
 pub fn active(p: &Params) -> bool {
     p.chroma_vibrance > 0.0
 }
 
 /// 0..1 saturation weight of a colour ratio (an RGB opponent chroma over the mean).
-#[inline]
-fn saturation(r: [f32; 3]) -> f32 {
+#[inline(always)]
+fn saturation(r: [F4; 3]) -> F4 {
     let a = r[0] - 0.5 * (r[1] + r[2]);
     let c = (3f64.sqrt() / 2.0) as f32 * (r[1] - r[2]);
-    let mean = (r[0] + r[1] + r[2]) / 3.0;
-    (a.hypot(c) / mean.max(1e-6)).clamp(0.0, 1.0)
+    let mean = (r[0] + r[1] + r[2]) * (1.0 / 3.0);
+    ((a * a + c * c).sqrt() / mean.max(1e-6)).clamp(0.0, 1.0)
 }
 
 #[inline]
@@ -101,11 +102,15 @@ pub fn apply_with(ws: &Image, cast: [f32; 3], p: &Params) -> Image {
 /// Vibrance on any run of pixels, with the scene's colour from [`cast`].
 pub fn apply_in_place(px: &mut [f32], cast: [f32; 3], p: &Params) {
     let amount = p.chroma_vibrance;
-    update_px::<3, _>(px, |_, v| {
-        let n = rms(*v);
-        let rel = [0, 1, 2].map(|c| v[c] / n / cast[c]);
+    update_rgb(px, |_, v| {
+        let q = [v[0].max(0.0), v[1].max(0.0), v[2].max(0.0)];
+        let mean = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) * (1.0 / 3.0);
+        let n = mean.sqrt().max(1e-10);
+        let rel = |c: usize| v[c] / (n * cast[c]);
+        let rel = [rel(0), rel(1), rel(2)];
         let s = 1.0 - saturation(rel);
         let gain = 1.0 + amount * s * s;
-        *v = [0, 1, 2].map(|c| (1.0 + (rel[c] - 1.0) * gain) * cast[c] * n);
+        let out = |c: usize| (1.0 + (rel[c] - 1.0) * gain) * (n * cast[c]);
+        [out(0), out(1), out(2)]
     });
 }

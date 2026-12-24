@@ -4,13 +4,14 @@
 //! compressed regions are moved towards neutral.
 
 use crate::buf;
-use crate::color::{ACESCG_Y, SCENE_GREY, dot, smoothstep};
+use crate::color::{ACESCG_Y, SCENE_GREY, dot4, smoothstep4};
 use crate::image::{Image, Part};
 use std::sync::Mutex;
 
-use crate::parallel::{map_px, run, threads, update_px};
+use crate::parallel::{map_plane, map_px, run, threads, update_rgb};
 use crate::params::Params;
 use crate::resample::{Filter, Resizer, box_2d, resize, resize_ch};
+use crate::simd::{F4, LANES};
 
 const WORK_SIDE: f64 = 512.0;
 const FLOOR: f32 = 1e-6;
@@ -54,10 +55,9 @@ impl Guide {
     }
 
     pub fn new(ws: &Image, p: &Params) -> Self {
-        let (y, log_y) = luminance(&ws.data);
+        let log_y = log_luminance(&ws.data);
         let g = Self::of(&log_y, ws.width, ws.height, p);
         buf::give(log_y);
-        buf::give(y);
         g
     }
 
@@ -67,11 +67,10 @@ impl Guide {
         let ab = Resizer::new(Filter::Bilinear, sw, sh, 2, w, h, None)
             .part(part.x.clone(), part.y.clone())
             .rows(&self.ab, 0, part.y.len());
-        let (y, log_y) = luminance(&ws.data);
+        let log_y = log_luminance(&ws.data);
         let out = map_px::<2, 1, _>(&ab, |i, [a, b]| [a * (log_y[i] - ev) + b + ev]);
-        for v in [ab, y, log_y] {
-            buf::give(v);
-        }
+        buf::give(ab);
+        buf::give(log_y);
         out
     }
 }
@@ -95,48 +94,57 @@ pub fn guided_base(log_y: &[f32], w: usize, h: usize, radius: f32, eps: f32) -> 
 
 /// Change of the base (EV, <= 0) for a base in EV above mid grey.
 #[inline(always)]
-pub fn compression_ev(base: f32, p: &Params) -> f32 {
+fn compression_ev(base: F4, p: &Params) -> F4 {
     let hr = p.highlight_headroom_ev;
     let e = (base - p.highlight_compress_ev).max(0.0);
-    p.highlight_compress * (hr * (e / hr).tanh() - e)
+    // tanh(x) = 1 - 2 / (exp(2 x) + 1)
+    let x = (e * (2.0 * std::f32::consts::LOG2_E / hr)).exp2();
+    p.highlight_compress * (hr * (1.0 - 2.0 / (x + 1.0)) - e)
 }
 
-/// Largest value of each channel over the frame.
-fn channel_max(rgb: &[f32]) -> [f32; 3] {
+/// Largest luminance and value of each channel over the frame.
+fn largest(rgb: &[f32]) -> [f32; 4] {
     let n = threads();
     let per = (rgb.len() / 3).div_ceil(n).max(1) * 3;
-    let parts: Vec<Mutex<[f32; 3]>> = (0..rgb.len().div_ceil(per))
-        .map(|_| Mutex::new([f32::NEG_INFINITY; 3]))
+    let parts: Vec<Mutex<[f32; 4]>> = (0..rgb.len().div_ceil(per))
+        .map(|_| Mutex::new([f32::NEG_INFINITY; 4]))
         .collect();
     run(parts.len(), &|k| {
-        let mut m = [f32::NEG_INFINITY; 3];
-        for v in rgb[k * per..((k + 1) * per).min(rgb.len())]
-            .as_chunks::<3>()
-            .0
-        {
-            for c in 0..3 {
-                m[c] = m[c].max(v[c]);
-            }
+        let px = &rgb[k * per..((k + 1) * per).min(rgb.len())];
+        let mut m = [F4::from(f32::NEG_INFINITY); 4];
+        for i in (0..px.len() / 3).step_by(LANES) {
+            let v = F4::px_at(px, i);
+            m = [
+                m[0].max(dot4(v, ACESCG_Y)),
+                m[1].max(v[0]),
+                m[2].max(v[1]),
+                m[3].max(v[2]),
+            ];
         }
-        *parts[k].lock().unwrap() = m;
+        *parts[k].lock().unwrap() =
+            m.map(|v| v.array().into_iter().fold(f32::NEG_INFINITY, f32::max));
     });
     parts
         .iter()
         .map(|m| *m.lock().unwrap())
-        .fold([f32::NEG_INFINITY; 3], |a, b| {
-            [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
+        .fold([f32::NEG_INFINITY; 4], |a, b| {
+            std::array::from_fn(|i| a[i].max(b[i]))
         })
 }
 
 #[inline(always)]
-fn middle(v: [f32; 3]) -> f32 {
+fn middle(v: [F4; 3]) -> F4 {
     v[0].min(v[1]).max(v[0].max(v[1]).min(v[2]))
 }
 
-fn luminance(rgb: &[f32]) -> (Vec<f32>, Vec<f32>) {
-    let y = map_px::<3, 1, _>(rgb, |_, v| [dot(v, ACESCG_Y)]);
-    let log_y = map_px::<1, 1, _>(&y, |_, [v]| [(v.max(FLOOR) / SCENE_GREY).log2()]);
-    (y, log_y)
+/// log2 of a luminance over mid grey.
+#[inline(always)]
+fn log_grey(y: F4) -> F4 {
+    (y.max(FLOOR) * (1.0 / SCENE_GREY)).log2()
+}
+
+fn log_luminance(rgb: &[f32]) -> Vec<f32> {
+    map_plane(rgb, |_, v| log_grey(dot4(v, ACESCG_Y)))
 }
 
 fn base_of(log_y: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
@@ -152,10 +160,11 @@ pub struct Peak {
 }
 
 impl Peak {
-    fn of(rgb: &[f32], log_y: &[f32]) -> Self {
+    fn of(rgb: &[f32]) -> Self {
+        let [y, r, g, b] = largest(rgb);
         Self {
-            log: log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)),
-            top: channel_max(rgb),
+            log: (y.max(FLOOR) / SCENE_GREY).log2(),
+            top: [r, g, b],
         }
     }
 }
@@ -165,10 +174,9 @@ impl Peak {
 /// shifts it by log2(g): the guided filter keeps a constant offset (the mean moves with it,
 /// the variance does not), so the base can be kept while exposure changes.
 pub fn base(ws: &Image, p: &Params) -> Vec<f32> {
-    let (y, log_y) = luminance(&ws.data);
+    let log_y = log_luminance(&ws.data);
     let b = base_of(&log_y, ws.width, ws.height, p);
     buf::give(log_y);
-    buf::give(y);
     b
 }
 
@@ -188,13 +196,10 @@ pub fn compress_from(
     peak: Option<Peak>,
 ) -> (Image, Peak) {
     let mut out = ws.clone();
-    let (y, log_y) = luminance(&ws.data);
-    let peak = peak.unwrap_or_else(|| Peak::of(&ws.data, &log_y));
+    let peak = peak.unwrap_or_else(|| Peak::of(&ws.data));
     if peak.log > p.highlight_compress_ev {
-        squeeze(&mut out.data, &y, &log_y, base, shift, peak.top, p);
+        squeeze(&mut out.data, base, shift, peak.top, p);
     }
-    buf::give(log_y);
-    buf::give(y);
     (out, peak)
 }
 
@@ -203,39 +208,30 @@ pub fn compress_in_place(ws: &mut Image, p: &Params) {
     if p.highlight_compress <= 0.0 {
         return;
     }
-    let (y, log_y) = luminance(&ws.data);
-    let peak = Peak::of(&ws.data, &log_y);
+    let peak = Peak::of(&ws.data);
     if peak.log > p.highlight_compress_ev {
-        let base = base_of(&log_y, ws.width, ws.height, p);
-        squeeze(&mut ws.data, &y, &log_y, &base, 0.0, peak.top, p);
+        let base = base(ws, p);
+        squeeze(&mut ws.data, &base, 0.0, peak.top, p);
         buf::give(base);
     }
-    buf::give(log_y);
-    buf::give(y);
 }
 
-/// The compression itself, on any run of pixels with their luminance, its log and the base.
-fn squeeze(
-    px: &mut [f32],
-    y: &[f32],
-    log_y: &[f32],
-    base: &[f32],
-    shift: f32,
-    top: [f32; 3],
-    p: &Params,
-) {
+/// The compression itself, on any run of pixels with the base.
+fn squeeze(px: &mut [f32], base: &[f32], shift: f32, top: [f32; 3], p: &Params) {
     let inv = top.map(|t| 1.0 / t.max(FLOOR));
-    update_px::<3, _>(px, |i, o| {
-        let base_i = base[i] + shift;
-        let mut delta = compression_ev(base_i, p);
+    update_rgb(px, |i, v| {
+        let base = F4::at(base, i) + shift;
+        let y = dot4(v, ACESCG_Y);
+        let mut delta = compression_ev(base, p);
         let squeezed = (delta * -0.5).clamp(0.0, 1.0);
-        let near = middle([o[0] * inv[0], o[1] * inv[1], o[2] * inv[2]]);
-        let cw = smoothstep(0.75, 0.95, near) * squeezed;
+        let near = middle([v[0] * inv[0], v[1] * inv[1], v[2] * inv[2]]);
+        let cw = smoothstep4(0.75, 0.95, near) * squeezed;
         if p.highlight_detail > 0.0 {
-            delta += p.highlight_detail * squeezed * (log_y[i] - base_i);
+            delta = delta + p.highlight_detail * squeezed * (log_grey(y) - base);
         }
         let gain = delta.exp2();
-        *o = o.map(|v| (v + cw * (y[i] - v)) * gain);
+        let mix = |v: F4| (v + cw * (y - v)) * gain;
+        [mix(v[0]), mix(v[1]), mix(v[2])]
     });
 }
 
@@ -261,15 +257,14 @@ impl Gather {
     }
 
     pub fn add(&mut self, rows: &[f32]) {
-        let (y, log_y) = luminance(rows);
-        self.max_log = log_y.iter().fold(self.max_log, |m, &v| m.max(v));
-        let t = channel_max(rows);
-        self.top = [0, 1, 2].map(|c| self.top[c].max(t[c]));
+        let peak = Peak::of(rows);
+        self.max_log = self.max_log.max(peak.log);
+        self.top = [0, 1, 2].map(|c| self.top[c].max(peak.top[c]));
+        let log_y = log_luminance(rows);
         let part = self.down.horizontal(&log_y);
         self.tmp.extend_from_slice(&part);
         buf::give(part);
         buf::give(log_y);
-        buf::give(y);
     }
 
     pub fn finish(self, p: &Params) -> Banded {
@@ -302,11 +297,11 @@ impl Banded {
             return;
         }
         let y1 = y0 + rows.len() / (3 * self.up.out_w);
-        let (y, log_y) = luminance(rows);
+        let log_y = log_luminance(rows);
         let ab = self.up.rows(&self.ab, y0, y1);
         let base = apply_coeffs(&ab, &log_y);
-        squeeze(rows, &y, &log_y, &base, 0.0, self.top, p);
-        for v in [ab, base, log_y, y] {
+        squeeze(rows, &base, 0.0, self.top, p);
+        for v in [ab, base, log_y] {
             buf::give(v);
         }
     }
@@ -362,8 +357,8 @@ mod tests {
 
     #[test]
     fn middle_is_the_second_largest() {
-        assert_eq!(middle([3.0, 1.0, 2.0]), 2.0);
-        assert_eq!(middle([1.0, 2.0, 3.0]), 2.0);
-        assert_eq!(middle([2.0, 3.0, 1.0]), 2.0);
+        for v in [[3.0, 1.0, 2.0], [1.0, 2.0, 3.0], [2.0, 3.0, 1.0]] {
+            assert_eq!(middle(v.map(F4::from)).array(), [2.0; 4]);
+        }
     }
 }

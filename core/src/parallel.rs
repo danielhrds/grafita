@@ -7,6 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 
+use crate::simd::{F4, LANES};
+
 /// Elements below which a pass runs on the calling thread.
 const MIN_PART: usize = 16 * 1024;
 
@@ -242,6 +244,66 @@ where
             f(first + j, px);
         }
     });
+}
+
+/// Applies `f` to the RGB pixels of `img` in place, in parallel and four at a time, with the
+/// index of the first of the four. The last ones are filled up with copies of the last pixel.
+pub fn update_rgb<F>(img: &mut [f32], f: F)
+where
+    F: Fn(usize, [F4; 3]) -> [F4; 3] + Sync,
+{
+    for_chunks(img, 3 * 4096, |start, dst| {
+        let first = start / 3;
+        let (fours, rest) = dst.as_chunks_mut::<12>();
+        let n = fours.len() * LANES;
+        for (j, px) in fours.iter_mut().enumerate() {
+            F4::put_px(f(first + j * LANES, F4::px(px)), px);
+        }
+        if !rest.is_empty() {
+            let mut out = [0f32; 12];
+            F4::put_px(f(first + n, F4::px_at(rest, 0)), &mut out);
+            rest.copy_from_slice(&out[..rest.len()]);
+        }
+    });
+}
+
+/// [`update_rgb`] from `src` to a new buffer.
+pub fn map_rgb<F>(src: &[f32], f: F) -> Vec<f32>
+where
+    F: Fn(usize, [F4; 3]) -> [F4; 3] + Sync,
+{
+    let mut out = crate::buf::take(src.len());
+    for_chunks(&mut out, 3 * 4096, |start, dst| {
+        let src = &src[start..start + dst.len()];
+        for (j, d) in dst.chunks_mut(12).enumerate() {
+            let v = f(start / 3 + j * LANES, F4::px_at(src, j * LANES));
+            match d.as_mut_array::<12>() {
+                Some(d) => F4::put_px(v, d),
+                None => {
+                    let mut last = [0f32; 12];
+                    F4::put_px(v, &mut last);
+                    d.copy_from_slice(&last[..d.len()]);
+                }
+            }
+        }
+    });
+    out
+}
+
+/// One value for each RGB pixel of `src`, computed as in [`update_rgb`].
+pub fn map_plane<F>(src: &[f32], f: F) -> Vec<f32>
+where
+    F: Fn(usize, [F4; 3]) -> F4 + Sync,
+{
+    let mut out = crate::buf::take(src.len() / 3);
+    for_chunks(&mut out, 4096, |start, dst| {
+        for (j, d) in dst.chunks_mut(LANES).enumerate() {
+            let i = start + j * LANES;
+            let v = f(i, F4::px_at(src, i)).array();
+            d.copy_from_slice(&v[..d.len()]);
+        }
+    });
+    out
 }
 
 #[cfg(test)]
