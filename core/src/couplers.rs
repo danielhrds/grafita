@@ -22,7 +22,7 @@ use std::io;
 use std::ops::Range;
 
 use crate::buf;
-use crate::image::Image;
+use crate::image::{Image, Part};
 use crate::parallel::{for_chunks, map_px};
 use crate::params::Params;
 use crate::resample::{
@@ -295,6 +295,7 @@ pub struct Tail {
     small: Vec<f32>,
     up: Option<Resizer>,
     w: usize,
+    f: usize,
 }
 
 impl Tail {
@@ -318,7 +319,7 @@ impl Tail {
         buf::give(reduced);
         let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
         let up = (f > 1).then(|| Resizer::new(Filter::Bilinear, sw, sh, 3, w, h, bbox));
-        Self { small, up, w }
+        Self { small, up, w, f }
     }
 
     pub fn rows(&self, y0: usize, y1: usize) -> Vec<f32> {
@@ -326,6 +327,26 @@ impl Tail {
             Some(r) => r.rows(&self.small, y0, y1),
             None => buf::copy(&self.small[y0 * self.w * 3..y1 * self.w * 3]),
         }
+    }
+
+    /// The tail over `part` of the same frame at another size.
+    pub fn part(&self, part: &Part) -> Vec<f32> {
+        let (w, h) = part.frame;
+        // the frame's extent in blocks, the last ones cut short
+        let (sw, sh, bbox) = match &self.up {
+            Some(r) => {
+                let f = self.f as f64;
+                (
+                    r.w,
+                    r.h,
+                    Some((0.0, 0.0, r.out_w as f64 / f, r.out_h as f64 / f)),
+                )
+            }
+            None => (self.w, self.small.len() / (3 * self.w), None),
+        };
+        Resizer::new(Filter::Bilinear, sw, sh, 3, w, h, bbox)
+            .part(part.x.clone(), part.y.clone())
+            .rows(&self.small, 0, part.y.len())
     }
 }
 
@@ -384,13 +405,39 @@ fn apply_with(
 
 /// The step over a whole frame.
 pub fn apply(ws: &Image, p: &Params, cp: &Couplers) -> Image {
+    apply_keeping(ws, p, cp).0
+}
+
+/// [`apply`], and the frame's tail.
+pub fn apply_keeping(ws: &Image, p: &Params, cp: &Couplers) -> (Image, Tail) {
     let (w, h) = (ws.width, ws.height);
-    Image::from_vec(w, h, apply_frame(cp, &ws.data, w, h, p))
+    let (out, tail) = frame_with_tail(cp, &ws.data, w, h, p);
+    (Image::from_vec(w, h, out), tail)
+}
+
+/// [`apply`] over the pixels `ws` of `part`, with the [`Tail`] of the frame. Pixels within
+/// [`margin`] of the part's edges are only right where that is the frame's edge too.
+pub fn apply_part(ws: &Image, part: &Part, p: &Params, cp: &Couplers, tail: &Tail) -> Image {
+    let t = tail.part(part);
+    let (w, h) = (ws.width, ws.height);
+    let out = apply_rows(cp, &ws.data, w, part.long(), 0..h, &t, p);
+    buf::give(t);
+    Image::from_vec(w, h, out)
 }
 
 /// [`apply`] of the `w` x `h` frame in `rows`, with the inhibition computed once for the tail
 /// and the near spread.
 pub fn apply_frame(cp: &Couplers, rows: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
+    frame_with_tail(cp, rows, w, h, p).0
+}
+
+fn frame_with_tail(
+    cp: &Couplers,
+    rows: &[f32],
+    w: usize,
+    h: usize,
+    p: &Params,
+) -> (Vec<f32>, Tail) {
     let long = w.max(h);
     let f = tail_reduction(cp, p, long);
     let c = inhibitor_rows(cp, rows);
@@ -399,7 +446,7 @@ pub fn apply_frame(cp: &Couplers, rows: &[f32], w: usize, h: usize, p: &Params) 
     let out = apply_with(cp, rows, &c, w, long, 0..h, &t, p);
     buf::give(c);
     buf::give(t);
-    out
+    (out, tail)
 }
 
 #[cfg(test)]
@@ -494,7 +541,11 @@ pub(crate) mod tests {
         let mut reduced = Vec::new();
         for by in 0..h.div_ceil(f) {
             let y = tail_row(by, f, h);
-            reduced.extend(reduce_inhibitor(&cp, &ws.data[y * w * 3..(y + 1) * w * 3], f));
+            reduced.extend(reduce_inhibitor(
+                &cp,
+                &ws.data[y * w * 3..(y + 1) * w * 3],
+                f,
+            ));
         }
         let tail = Tail::new(&cp, reduced, w, h, &p);
         let m = margin(&p, long);

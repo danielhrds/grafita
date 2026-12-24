@@ -15,7 +15,7 @@ use crate::resample::{box_radius, gaussian_blur, gaussian_blur_exact};
 const PROTECT_FROM: f32 = 0.06;
 const PROTECT_TO: f32 = 0.14;
 
-const REFERENCE_SIDE: f64 = 4000.0;
+pub const REFERENCE_SIDE: f64 = 4000.0;
 const MID_C: f32 = 2.6;
 const MID_B: f32 = 1.8;
 const SH_B: f32 = 3.5;
@@ -98,9 +98,18 @@ pub fn soften_blur(img: &Image, p: &Params) -> Option<Vec<f32>> {
 /// full image gets, three box passes of a whole radius, scaled down to this size. The rounding
 /// of the radius would otherwise differ between sizes (it reaches 0 on a small preview).
 pub fn soften_blur_reduced(img: &Image, p: &Params, full_long: usize) -> Option<Vec<f32>> {
-    let long = img.width.max(img.height);
+    soften_blur_part(img, p, img.width.max(img.height), full_long)
+}
+
+/// [`soften_blur_reduced`] of a part of a frame of long side `long`.
+pub fn soften_blur_part(
+    img: &Image,
+    p: &Params,
+    long: usize,
+    full_long: usize,
+) -> Option<Vec<f32>> {
     if long >= full_long {
-        return soften_blur(img, p);
+        return soften_sigma(p, long).map(|s| gaussian_blur(&img.data, img.width, 3, s));
     }
     let full_sigma = p.finish_soften_radius as f64 * full_long as f64 / REFERENCE_SIDE;
     if p.finish_soften <= 0.0 || full_sigma < 0.3 {
@@ -209,7 +218,11 @@ mod tests {
         let lab = |px: &[f32]| linear_to_oklab([px[0], px[1], px[2]].map(eotf));
         let hue = |l: [f32; 3]| l[2].atan2(l[1]).to_degrees();
         // a mid grey (L about 0.45), a white (L about 0.86), a red light (C about 0.2)
-        let img = Image::from_vec(3, 1, vec![0.38, 0.38, 0.38, 0.85, 0.85, 0.85, 0.75, 0.2, 0.15]);
+        let img = Image::from_vec(
+            3,
+            1,
+            vec![0.38, 0.38, 0.38, 0.85, 0.85, 0.85, 0.75, 0.2, 0.15],
+        );
         let p = Params {
             finish_shadow_tint: -0.05,
             finish_shadow_warmth: 0.04,

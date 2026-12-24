@@ -5,6 +5,7 @@
 //! DefaultCrop, in sensor orientation.
 
 use std::io;
+use std::ops::Range;
 
 use crate::{image::Image, parallel};
 
@@ -893,8 +894,8 @@ pub struct Levels {
 }
 
 impl Levels {
-    /// [`value`](Self::value) of every sample of row `y`.
-    pub fn row(&self, src: &[u16], y: usize, out: &mut [f32]) {
+    /// The linear values of `src`, samples of row `y` from pixel `x0` on.
+    pub fn row(&self, src: &[u16], x0: usize, y: usize, out: &mut [f32]) {
         let pattern = &self.black[(y % self.br) * self.bc * 3..][..self.bc * 3];
         if self.bc == 1 {
             let (b, s) = (&pattern[..3], &self.scale);
@@ -916,7 +917,7 @@ impl Levels {
                 .zip(src.as_chunks::<3>().0)
                 .enumerate()
             {
-                let b = &pattern[(x % self.bc) * 3..][..3];
+                let b = &pattern[((x0 + x) % self.bc) * 3..][..3];
                 for c in 0..3 {
                     o[c] = (v[c] as f32 - b[c]) / self.scale[c];
                 }
@@ -976,13 +977,18 @@ impl Raw {
 
     /// Rows `y0..y1` of [`linear`](Self::linear).
     pub fn linear_rows(&self, y0: usize, y1: usize) -> Vec<f32> {
+        self.linear_part(0..self.width, y0..y1)
+    }
+
+    /// Columns `x` and rows `y` of [`linear`](Self::linear).
+    pub fn linear_part(&self, x: Range<usize>, y: Range<usize>) -> Vec<f32> {
         let levels = self.levels();
-        let w = self.width;
-        let mut out = crate::buf::take(w * (y1 - y0) * 3);
-        let src = &self.data[y0 * w * 3..y1 * w * 3];
-        parallel::for_chunks(&mut out, w * 3, |start, out: &mut [f32]| {
-            let y = start / (w * 3);
-            levels.row(&src[start..start + w * 3], y0 + y, out);
+        let row = x.len() * 3;
+        let mut out = crate::buf::take(row * y.len());
+        parallel::for_chunks(&mut out, row, |start, out: &mut [f32]| {
+            let y = y.start + start / row;
+            let at = (y * self.width + x.start) * 3;
+            levels.row(&self.data[at..at + row], x.start, y, out);
         });
         out
     }

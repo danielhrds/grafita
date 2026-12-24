@@ -2,6 +2,8 @@
 //! box means with edges extended (float64 sums), a near-Gaussian as three box passes per axis,
 //! and Pillow's bilinear resize and block reduce for float images.
 
+use std::ops::Range;
+
 use crate::buf;
 use crate::parallel::{for_chunks, for_parts};
 
@@ -244,6 +246,26 @@ struct Coeffs {
     weights: Vec<Vec<f64>>,
 }
 
+impl Coeffs {
+    fn keep(&mut self, r: &Range<usize>) {
+        self.first.truncate(r.end);
+        self.first.drain(..r.start);
+        self.weights.truncate(r.end);
+        self.weights.drain(..r.start);
+    }
+
+    /// The source positions the kept outputs read.
+    fn source(&self) -> Range<usize> {
+        let first = self.first.iter().min().copied().unwrap_or(0);
+        let ends = self.first.iter().zip(&self.weights);
+        first..ends.map(|(f, w)| f + w.len()).max().unwrap_or(first)
+    }
+
+    fn rebase(&mut self, by: usize) {
+        self.first.iter_mut().for_each(|f| *f -= by);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
     Bilinear,
@@ -397,6 +419,33 @@ impl Resizer {
             out_w,
             out_h,
         }
+    }
+
+    /// This resize cut to output columns `x` and rows `y`, with the values the whole one has
+    /// there.
+    pub fn part(mut self, x: Range<usize>, y: Range<usize>) -> Self {
+        self.cx.keep(&x);
+        self.cy.keep(&y);
+        (self.out_w, self.out_h) = (x.len(), y.len());
+        self
+    }
+
+    /// Makes the resize read a source cut to columns `x` and rows `y`, which hold all its output
+    /// needs.
+    pub fn source_part(&mut self, x: Range<usize>, y: Range<usize>) {
+        let (nx, ny) = (self.cx.source(), self.cy.source());
+        assert!(x.start <= nx.start && nx.end <= x.end && y.start <= ny.start && ny.end <= y.end);
+        self.cx.rebase(x.start);
+        self.cy.rebase(y.start);
+        (self.w, self.h) = (x.len(), y.len());
+    }
+
+    /// Makes the resize read a source cut to the columns and rows its output needs, which it
+    /// returns.
+    pub fn trim_source(&mut self) -> (Range<usize>, Range<usize>) {
+        let (x, y) = (self.cx.source(), self.cy.source());
+        self.source_part(x.clone(), y.clone());
+        (x, y)
     }
 
     /// The source rows that output rows `y0..y1` read.
@@ -556,7 +605,11 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(blur_with(&src, w, ch, &k), want, "{w}x{h}x{ch} sigma {sigma}");
+            assert_eq!(
+                blur_with(&src, w, ch, &k),
+                want,
+                "{w}x{h}x{ch} sigma {sigma}"
+            );
         }
     }
 

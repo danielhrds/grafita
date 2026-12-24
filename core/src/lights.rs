@@ -9,7 +9,7 @@ use crate::color::{
 };
 use std::sync::OnceLock;
 
-use crate::image::Image;
+use crate::image::{Image, Part};
 use crate::lut::Lut3D;
 use crate::parallel::{map_px, update_px};
 use crate::params::Params;
@@ -105,8 +105,8 @@ fn weighted_ab(src: &[f32], w: &[f32]) -> (Vec<f32>, Vec<f32>) {
     (a, b)
 }
 
-/// The hue of the light around each pixel (see [`area_hue`]), gathered from bands of rows
-/// given top to bottom and then brought to full size a band at a time.
+/// Hue of the light-weighted mean of scene (a, b) over AREA of the long side, gathered from
+/// bands of rows given top to bottom and then brought to full size a band at a time.
 pub struct AreaGather {
     down: Resizer,
     ta: Vec<f32>,
@@ -158,18 +158,24 @@ impl Area {
             self.up.rows(&self.ua, y0, y1),
             self.up.rows(&self.ub, y0, y1),
         );
-        let out = ba.iter().zip(&bb).map(|(x, y)| y.atan2(*x)).collect();
-        crate::buf::give(ba);
-        crate::buf::give(bb);
-        out
+        hues(ba, bb)
+    }
+
+    /// The hue around each pixel of `part` of the same frame at another size.
+    pub fn part(&self, part: &Part) -> Vec<f32> {
+        let ((sw, sh), (w, h)) = ((self.up.w, self.up.h), part.frame);
+        let up = Resizer::new(Filter::Bilinear, sw, sh, 1, w, h, None)
+            .part(part.x.clone(), part.y.clone());
+        let n = part.y.len();
+        hues(up.rows(&self.ua, 0, n), up.rows(&self.ub, 0, n))
     }
 }
 
-/// Hue of the light-weighted mean of scene (a, b) over AREA of the long side.
-fn area_hue(src: &[f32], w: &[f32], width: usize, height: usize) -> Vec<f32> {
-    let mut g = AreaGather::new(width, height);
-    g.add(src, w);
-    g.finish().rows(0, height)
+fn hues(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    let out = map_px::<1, 1, _>(&a, |i, [x]| [b[i].atan2(x)]);
+    crate::buf::give(a);
+    crate::buf::give(b);
+    out
 }
 
 #[inline(always)]
@@ -207,6 +213,7 @@ pub struct Analysis {
     src: Vec<f32>,
     w: Vec<f32>,
     any: bool,
+    around: OnceLock<Area>,
     area: OnceLock<Vec<f32>>,
     width: usize,
     height: usize,
@@ -214,23 +221,43 @@ pub struct Analysis {
 
 impl Analysis {
     pub fn new(ws: &Image) -> Self {
+        Self::of_frame(ws, ws.width.max(ws.height))
+    }
+
+    /// The analysis of a part of a frame of long side `long`. Pixels within [`margin`] of the
+    /// part's edges are only right where that is the frame's edge too.
+    pub fn of_frame(ws: &Image, long: usize) -> Self {
         let (width, height) = (ws.width, ws.height);
-        let src = smoothed(&ws.data, width, width.max(height));
+        let src = smoothed(&ws.data, width, long);
         let w = map_px::<3, 1, _>(&src, |_, v| [light_weight(v)]);
         let any = w.iter().any(|&v| v != 0.0);
         Self {
             src,
             w,
             any,
+            around: OnceLock::new(),
             area: OnceLock::new(),
             width,
             height,
         }
     }
 
+    /// The hue of the light over the frame.
+    pub fn around(&self) -> &Area {
+        self.around.get_or_init(|| {
+            let mut g = AreaGather::new(self.width, self.height);
+            g.add(&self.src, &self.w);
+            g.finish()
+        })
+    }
+
+    /// Takes the hue around the pixels of `part` from the analysis `whole` of its frame.
+    pub fn take_area(&self, part: &Part, whole: &Analysis) {
+        self.area.get_or_init(|| whole.around().part(part));
+    }
+
     fn area(&self) -> &[f32] {
-        self.area
-            .get_or_init(|| area_hue(&self.src, &self.w, self.width, self.height))
+        self.area.get_or_init(|| self.around().rows(0, self.height))
     }
 }
 

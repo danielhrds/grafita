@@ -28,7 +28,7 @@ Android app that develops the DNGs of the Galaxy S25 Ultra as film. The light re
 ### Editing
 
 - **Controls:** grouped in Light, Colour and Film, plus a tab with every parameter of the engine by stage. Tapping a control explains what it does, what raising or lowering it shows, and where its current value comes from.
-- **Live preview:** moving a slider re-renders only the steps that depend on it. Hold the photo to see the original. Zooming in renders the visible part at full resolution.
+- **Live preview:** moving a slider re-renders only the steps that depend on it. Hold the photo to see the original. Zooming in renders the visible part at full resolution, and keeps it there while a slider moves.
 - **Presets:** factory presets and your own, which can be renamed, duplicated and deleted. Saving turns the current preset, active sets and manual changes into one new preset. Switching presets warns about manual changes that would be lost.
 - **Sets:** groups of changes layered on any preset, each with its own intensity. A set is made from the current photo's changes or from scratch.
 - **Compare:** switch between the original, the film alone, the preset and the edited version of the same photo.

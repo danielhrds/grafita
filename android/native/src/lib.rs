@@ -13,7 +13,7 @@ use std::{
 
 use grafita_core::{
     dng::{self, Metadata},
-    image::Image,
+    image::{Image, Part},
     jpeg,
     lut::Lut3D,
     params::Params,
@@ -77,12 +77,24 @@ fn scene_key(p: &Params) -> [f32; 5] {
     ]
 }
 
-/// One preview size: the reduced camera RGB, its preview and the white balance it was coloured
-/// with. Each size keeps its own step caches, so switching between them costs nothing.
+/// One preview: the camera RGB of its frame, its preview and the white balance it was coloured
+/// with. Each keeps its own step caches, so switching between them costs nothing.
 struct View {
     lin: Image,
     preview: Preview,
     scene_key: [f32; 5],
+}
+
+impl View {
+    /// Brings the frame to the white balance and exposure of `p`.
+    fn light(&mut self, md: &Metadata, exposure: &scene::ExposureStats, p: &Params) {
+        if scene_key(p) != self.scene_key {
+            let frame = scene_frame(md, 0.0, &self.lin, &without_exposure(p));
+            self.preview.set_frame(frame);
+            self.scene_key = scene_key(p);
+        }
+        self.preview.set_exposure(exposure_gain(exposure, p));
+    }
 }
 
 struct Session {
@@ -94,6 +106,8 @@ struct Session {
     lut: Lut3D,
     /// 0: the preview shown at rest; 1: a smaller one shown while a slider moves
     views: Vec<View>,
+    /// the part of the photo a zoom shows, while there is one
+    zoom: Option<View>,
     /// upright size of the full image
     full: (usize, usize),
     /// opened from the file's reduced image, for the preview only: `lin` is not the full image
@@ -127,9 +141,24 @@ fn exposure_gain(s: &scene::ExposureStats, p: &Params) -> f32 {
     (s.auto_ev(p) + p.exposure_ev as f64).exp2() as f32
 }
 
+fn auto_text(s: &scene::ExposureStats, p: &Params) -> String {
+    format!("{} {}", s.auto_ev(p), s.auto_limited(p) as u8)
+}
+
 fn scene_frame(md: &Metadata, auto_ev: f64, lin: &Image, p: &Params) -> Image {
     let (m, _, _) = scene::scene_matrix(md, p, auto_ev);
     scene::apply_matrix_oriented(lin, &m, md.orientation)
+}
+
+/// Size of the photo reduced to `long_side` (0: full), as stored and upright.
+fn reduced_size(s: &Session, long_side: i32) -> ((usize, usize), (usize, usize)) {
+    let (w, h) = (s.lin.width(), s.lin.height());
+    let size = match long_side {
+        n if n > 0 => pipeline::downscaled_size(w, h, n as usize),
+        _ => (w, h),
+    };
+    let turned = (5..=8).contains(&s.md.orientation);
+    (size, if turned { (size.1, size.0) } else { size })
 }
 
 fn to_rgba(img: &Image, out: &mut [u8]) -> Result<(), String> {
@@ -143,19 +172,24 @@ fn to_rgba(img: &Image, out: &mut [u8]) -> Result<(), String> {
     }
     grafita_core::parallel::for_chunks(&mut out[..n * 4], img.width * 4, |start, o: &mut [u8]| {
         let src = &img.data[start / 4 * 3..];
-        for (px, s) in o
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(src.as_chunks::<3>().0)
-        {
-            for c in 0..3 {
-                px[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            }
-            px[3] = 255;
-        }
+        rgba_row(src, o);
     });
     Ok(())
+}
+
+/// The first pixels of `src` as opaque RGBA, as many as `out` holds.
+fn rgba_row(src: &[f32], out: &mut [u8]) {
+    for (px, s) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<3>().0)
+    {
+        for c in 0..3 {
+            px[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        px[3] = 255;
+    }
 }
 
 /// Writes `bitmap` (RGBA 8888) as a JPEG of `quality` with full-resolution colour to the open
@@ -283,6 +317,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_open(
             look,
             lut,
             views,
+            zoom: None,
             full,
             reduced,
             seed,
@@ -342,29 +377,18 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_render(
         let (pb, out) = unsafe { (direct(env, params_buf)?, direct(env, out_buf)?) };
         let p = params(s, text(pb, params_len)?)?;
         let t_params = t.elapsed();
-        let (md, exposure) = (&s.md, s.exposure);
         let v = s
             .views
             .get_mut(view.clamp(0, 1) as usize)
             .ok_or("no such view")?;
-        if scene_key(&p) != v.scene_key {
-            let frame = scene_frame(md, 0.0, &v.lin, &without_exposure(&p));
-            v.preview.set_frame(frame);
-            v.scene_key = scene_key(&p);
-        }
+        v.light(&s.md, &s.exposure, &p);
         let t_frame = t.elapsed();
-        v.preview.set_exposure(exposure_gain(&exposure, &p));
-        let auto = format!(
-            "{} {}",
-            exposure.auto_ev(&p),
-            exposure.auto_limited(&p) as u8
-        );
+        s.auto = auto_text(&s.exposure, &p);
         let (img, first) = v.preview.render(&p);
         let t_render = t.elapsed();
         to_rgba(img, out)?;
         let t_rgba = t.elapsed();
         let ms = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f64() * 1e3;
-        s.auto = auto;
         s.timings = format!(
             "view {view}  threads {}  params {:.1}  frame {:.1}  render from {} {:.1}  rgba {:.1} ms",
             grafita_core::parallel::threads(),
@@ -392,16 +416,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_exportSiz
         if s.reduced {
             return Err("the photo is still opening".into());
         }
-        let (w, ht) = (s.lin.width(), s.lin.height());
-        let (w, ht) = match long_side {
-            n if n > 0 => pipeline::downscaled_size(w, ht, n as usize),
-            _ => (w, ht),
-        };
-        let (w, ht) = if (5..=8).contains(&s.md.orientation) {
-            (ht, w)
-        } else {
-            (w, ht)
-        };
+        let (_, (w, ht)) = reduced_size(s, long_side);
         Ok(((w as i64) << 32) | ht as i64)
     })
 }
@@ -461,6 +476,14 @@ impl Locked {
             height: info.height as usize,
             stride: info.stride as usize,
         })
+    }
+
+    /// Calls `f` with the index and pixels of every row, in parallel.
+    fn rows(&mut self, f: impl Fn(usize, &mut [u8]) + Sync) {
+        let (stride, row) = (self.stride, self.width * 4);
+        let len = (self.height - 1) * stride + row;
+        let px = unsafe { std::slice::from_raw_parts_mut(self.pixels, len) };
+        grafita_core::parallel::for_chunks(px, stride, |start, r| f(start / stride, &mut r[..row]));
     }
 
     /// Row `y` of the bitmap.
@@ -566,6 +589,106 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_export(
     })
 }
 
+/// Renders the part of the photo that starts at (`x`, `y`) and is as large as `bitmap` into it,
+/// from the photo reduced so its long side is at most `long_side` (0: full size). The part is
+/// kept with a preview of its own, so rendering it again runs only the steps the parameters
+/// changed; what the render reads from the whole photo comes from the smaller preview. Returns
+/// microseconds, or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_zoom(
+    env: Env,
+    _: Obj,
+    h: i64,
+    params_buf: Obj,
+    params_len: i32,
+    bitmap: Obj,
+    long_side: i32,
+    x: i32,
+    y: i32,
+) -> i64 {
+    guard(-1, || {
+        let t = Instant::now();
+        let s = session(h)?;
+        if s.reduced {
+            return Err("the photo is still opening".into());
+        }
+        let pb = unsafe { direct(env, params_buf)? };
+        let p = params(s, text(pb, params_len)?)?;
+        let mut out = unsafe { Locked::new(env, bitmap)? };
+        let (size, (w, ht)) = reduced_size(s, long_side);
+        let (x, y) = (x.max(0) as usize, y.max(0) as usize);
+        if x + out.width > w || y + out.height > ht {
+            return Err(format!(
+                "a {} x {} bitmap at ({x}, {y}) does not fit in {w} x {ht}",
+                out.width, out.height
+            ));
+        }
+        let core = Part {
+            frame: (w, ht),
+            x: x..x + out.width,
+            y: y..y + out.height,
+        };
+        let whole = &mut s.views[1];
+        whole.light(&s.md, &s.exposure, &p);
+        whole.preview.render_scene(&p);
+        let t_whole = t.elapsed();
+        if !s.zoom.as_ref().is_some_and(|z| z.preview.covers(&core, &p)) {
+            let grain = s.zoom.take().and_then(|z| z.preview.into_grain());
+            let (around, _) = pipeline::zoom_reach(&core, &p);
+            let (sx, sy) = scene::source_part(s.md.orientation, size, around.x, around.y);
+            let lin = scene::reduced_part(&s.lin, size, sx, sy);
+            let frame = scene_frame(&s.md, 0.0, &lin, &without_exposure(&p));
+            let full = s.full.0.max(s.full.1);
+            let preview = Preview::from_part(frame, &core, &p, full, s.lut.clone())
+                .with_seed(s.seed)
+                .with_grain(grain);
+            s.zoom = Some(View {
+                lin,
+                preview,
+                scene_key: scene_key(&p),
+            });
+        }
+        let z = s.zoom.as_mut().unwrap();
+        z.light(&s.md, &s.exposure, &p);
+        let t_cut = t.elapsed();
+        s.auto = auto_text(&s.exposure, &p);
+        let (img, cx, cy, first) = z.preview.render_part(&p, &whole.preview, &core);
+        let t_render = t.elapsed();
+        let cols = cx.len();
+        out.rows(|r, o| {
+            let at = ((cy.start + r) * img.width + cx.start) * 3;
+            rgba_row(&img.data[at..at + cols * 3], o);
+        });
+        let ms = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f64() * 1e3;
+        s.timings = format!(
+            "zoom {} x {} of {w} x {ht}  whole {:.1}  cut {:.1}  render from {} {:.1}  rgba {:.1} ms",
+            out.width,
+            out.height,
+            t_whole.as_secs_f64() * 1e3,
+            ms(t_whole, t_cut),
+            pipeline::STEPS.get(first).copied().unwrap_or("-"),
+            ms(t_cut, t_render),
+            ms(t_render, t.elapsed()),
+        );
+        Ok(t.elapsed().as_micros() as i64)
+    })
+}
+
+/// Drops what [`Java_io_github_danielhrds_grafita_Native_zoom`] kept, and its memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_endZoom(
+    _: Env,
+    _: Obj,
+    h: i64,
+) {
+    guard((), || {
+        if session(h)?.zoom.take().is_some() {
+            grafita_core::buf::trim();
+        }
+        Ok(())
+    })
+}
+
 /// Writes UTF-8 text into `out` and returns its length: the photo summary (`what` 0), the last
 /// error message (1), the time of each part of the last preview render (2), the parameter
 /// table (3, needs no photo; see `params::specs_text`) or the white the camera estimated, as
@@ -626,7 +749,7 @@ pub unsafe extern "system" fn Java_io_github_danielhrds_grafita_Native_setLut(
         let b = unsafe { direct(env, lut_buf)? };
         let lut = Lut3D::from_bytes(&b[..(lut_len.max(0) as usize).min(b.len())])
             .map_err(|e| e.to_string())?;
-        for v in &mut s.views {
+        for v in s.views.iter_mut().chain(&mut s.zoom) {
             v.preview.set_lut(lut.clone());
         }
         s.lut = lut;

@@ -121,6 +121,11 @@ import kotlinx.coroutines.launch
 /** A rendered preview; `n` changes on every render, also when the engine reuses a bitmap. */
 class Frame(val bmp: Bitmap, val n: Int)
 
+/** Everything a render of the open photo depends on; `part` is what a zoom shows of it. */
+private data class RenderRequest(
+    val values: Map<String, Float>, val dragging: Boolean, val film: String?, val crop: Crop, val part: PhotoPart?,
+)
+
 enum class Version { Original, Film, Preset, Edited }
 
 private fun displayName(context: Context, uri: Uri): String = (
@@ -201,6 +206,8 @@ fun Editor(
                     val r = engine.benchmark(BENCHMARK_MOVES, start, view)
                     Log.i("grafita", "benchmark view $view " + r.entries.joinToString("  ") { (k, ms) -> "%s %.1f ms".format(k, ms) })
                 }
+                val r = engine.benchmarkZoom(BENCHMARK_MOVES, start, 1440, 1500)
+                Log.i("grafita", "benchmark zoom " + r.entries.joinToString("  ") { (k, ms) -> "%s %.1f ms".format(k, ms) })
             }
             opened++
         } catch (e: Exception) {
@@ -213,11 +220,32 @@ fun Editor(
     // sets and conflict choices stay from one photo to the next
     LaunchedEffect(Unit) { snapshotFlow { edit.layersText() }.collect { store.layers = it } }
 
+    // the zoom of the photo in front: the compare screen starts its own
+    val sharp = remember(ui.fullscreen) { ZoomDetail() }
+
+    // A part of the edited photo at the resolution a zoom shows it at; `part` is within the crop.
+    suspend fun detail(values: Map<String, Float>, c: Crop, part: PhotoPart): PhotoDetail? {
+        val a = part.area
+        val d = engine.detail(
+            values,
+            c.left + a.left * c.width, c.top + a.top * c.height,
+            c.left + a.right * c.width, c.top + a.bottom * c.height, part.width,
+        ) ?: return null
+        return PhotoDetail(
+            d.bitmap.asImageBitmap(),
+            Rect((d.left - c.left) / c.width, (d.top - c.top) / c.height, (d.right - c.left) / c.width, (d.bottom - c.top) / c.height),
+        )
+    }
+
     // Re-render whenever a value moves; only the latest values are rendered. While a finger is
-    // on a slider the smaller preview is used; on release, the full one.
-    LaunchedEffect(opened) {
+    // on a slider the smaller preview is used; on release, the full one. A zoomed photo is
+    // covered by the detail, which moves with the values at its own resolution all along; the
+    // preview under it follows once the finger lifts, for when the zoom ends.
+    LaunchedEffect(opened, sharp) {
         if (opened == 0) return@LaunchedEffect
-        snapshotFlow { Triple(edit.values(), dragging, edit.film) }.conflate().collect { (p, drag, film) ->
+        var drawn: Any? = null
+        snapshotFlow { RenderRequest(edit.values(), dragging, edit.film, edit.crop, sharp.wanted) }.conflate().collect { r ->
+            val (p, drag, film, crop, part) = r
             try {
                 if (atOpen(p) != openedWith) {
                     if (drag) return@collect
@@ -226,8 +254,17 @@ fun Editor(
                     busy = false
                 }
                 engine.setFilm(film)
+                if (part != null) {
+                    val d = detail(p, crop, part)
+                    // a zoom that ended or a crop that changed meanwhile has no place for it
+                    if (d != null && sharp.wanted != null && edit.crop == crop) sharp.shown = d
+                    AutoExposure.value = engine.lastAuto
+                    if (d != null && drag) return@collect
+                } else engine.endDetail()
+                if (drawn == Triple(p, drag, film)) return@collect
                 val (bmp, _) = engine.render(p, drag)
                 frame = Frame(bmp, ++frames)
+                drawn = Triple(p, drag, film)
                 AutoExposure.value = engine.lastAuto
             } catch (e: Exception) {
                 busy = false
@@ -268,20 +305,6 @@ fun Editor(
             shot
         }.getOrNull()?.also { compare = compare + (v to it) }
     }
-    // A part of the edited photo at the resolution a zoom shows it at; `area` is within the crop.
-    suspend fun detail(area: Rect, width: Int): PhotoDetail? = runCatching {
-        val c = edit.crop
-        engine.detail(
-            edit.values(),
-            c.left + area.left * c.width, c.top + area.top * c.height,
-            c.left + area.right * c.width, c.top + area.bottom * c.height, width,
-        )?.let { d ->
-            PhotoDetail(
-                d.bitmap.asImageBitmap(),
-                Rect((d.left - c.left) / c.width, (d.top - c.top) / c.height, (d.right - c.left) / c.width, (d.bottom - c.top) / c.height),
-            )
-        }
-    }.getOrNull()
     var shownVersion by remember { mutableStateOf(Version.Edited) }
     var versionBmp by remember { mutableStateOf<Bitmap?>(null) }
     var loadingVersion by remember { mutableStateOf(false) }
@@ -350,7 +373,7 @@ fun Editor(
                 // fills the slot whatever the bitmap's size, so the smaller frames rendered while a slider moves aren't shown smaller
                 ZoomablePhoto(
                     painter, "Prévia da foto", zoom,
-                    key = frame?.n to edit.crop, render = if (versionBmp == null && full) ::detail else null,
+                    key = edit.crop, detail = sharp.takeIf { versionBmp == null && full && !ui.fullscreen },
                     modifier = Modifier.clip(RoundedCornerShape(16.dp)).pointerInput(Unit) {
                         detectTapGestures {
                             if (zoom.zoomed) zoom.reset() else { ui.fullscreen = true; shownVersion = Version.Edited }
@@ -378,7 +401,7 @@ fun Editor(
 
         if (ui.fullscreen) Fullscreen(
             bmp = versionBmp ?: frame?.bmp, n = frame?.n ?: 0, crop = edit.crop,
-            detail = if (versionBmp == null && full) ::detail else null,
+            detail = sharp.takeIf { versionBmp == null && full },
             onCrop = { ui.cropping = true },
             version = shownVersion, holding = holding, loading = loadingVersion,
             onVersion = { shownVersion = it }, onHold = { holding = it },
@@ -797,8 +820,8 @@ private fun Fullscreen(
     bmp: Bitmap?,
     n: Int,
     crop: Crop,
-    /** renders a part of the edited photo in detail for a zoom; null when another version is shown */
-    detail: (suspend (Rect, Int) -> PhotoDetail?)?,
+    /** the edited photo in detail for a zoom; null when another version is shown */
+    detail: ZoomDetail?,
     onCrop: () -> Unit,
     version: Version,
     holding: Boolean,
@@ -846,8 +869,8 @@ private fun Fullscreen(
             contentAlignment = Alignment.Center,
         ) {
             if (bmp != null) {
-                ZoomablePhoto(croppedPainter(bmp, n, crop), "Foto", zoom, key = n to crop,
-                    render = if (shown == Version.Edited) detail else null)
+                ZoomablePhoto(croppedPainter(bmp, n, crop), "Foto", zoom, key = crop,
+                    detail = if (shown == Version.Edited) detail else null)
             }
         }
         // tools that act on the whole photo, apart from it; the way back to the controls at the end

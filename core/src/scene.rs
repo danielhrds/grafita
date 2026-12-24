@@ -4,6 +4,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
+use std::ops::Range;
+
 use crate::{
     dng::{M64, Metadata, Raw},
     image::Image,
@@ -686,6 +688,42 @@ fn orientation_steps(o: u32) -> (usize, bool) {
     }
 }
 
+/// Where the pixel (`x`, `y`) of the upright frame lies in the `w` x `h` source, for the steps
+/// of [`orientation_steps`].
+#[inline(always)]
+fn source_pixel(
+    (k, flip): (usize, bool),
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+) -> (usize, usize) {
+    let (sy, sx) = match k {
+        1 => (x, w - 1 - y),
+        2 => (h - 1 - y, w - 1 - x),
+        3 => (h - 1 - x, y),
+        _ => (y, x),
+    };
+    (if flip { w - 1 - sx } else { sx }, sy)
+}
+
+/// The columns and rows of a `w` x `h` source that hold columns `x` and rows `y` of the frame
+/// once turned upright.
+pub fn source_part(
+    orientation: u32,
+    (w, h): (usize, usize),
+    x: Range<usize>,
+    y: Range<usize>,
+) -> (Range<usize>, Range<usize>) {
+    let steps = orientation_steps(orientation);
+    let a = source_pixel(steps, w, h, x.start, y.start);
+    let b = source_pixel(steps, w, h, x.end - 1, y.end - 1);
+    (
+        a.0.min(b.0)..a.0.max(b.0) + 1,
+        a.1.min(b.1)..a.1.max(b.1) + 1,
+    )
+}
+
 /// Applies `m` to every pixel and turns the frame upright in the same pass.
 pub fn apply_matrix_oriented(img: &Image, m: &M64, orientation: u32) -> Image {
     let (ow, oh) = oriented_size(img, orientation);
@@ -730,20 +768,14 @@ fn oriented_rows_with<F: Fn(usize, usize) -> [f32; 3] + Sync>(
     y1: usize,
     px: F,
 ) -> Vec<f32> {
-    let (k, flip) = orientation_steps(orientation);
-    let ow = if k % 2 == 1 { h } else { w };
+    let steps = orientation_steps(orientation);
+    let ow = if steps.0 % 2 == 1 { h } else { w };
     let m32 = m.map(|r| r.map(|v| v as f32));
     let mut out = crate::buf::take(ow * (y1 - y0) * 3);
     parallel::for_chunks(&mut out, ow * 3, |start, row: &mut [f32]| {
         let y = y0 + start / (ow * 3);
         for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let (sy, sx) = match k {
-                1 => (x, w - 1 - y),
-                2 => (h - 1 - y, w - 1 - x),
-                3 => (h - 1 - x, y),
-                _ => (y, x),
-            };
-            let sx = if flip { w - 1 - sx } else { sx };
+            let (sx, sy) = source_pixel(steps, w, h, x, y);
             let p = px(sx, sy);
             for c in 0..3 {
                 o[c] = p[0] * m32[c][0] + p[1] * m32[c][1] + p[2] * m32[c][2];
@@ -817,6 +849,14 @@ impl Linear {
         }
     }
 
+    /// Columns `x` and rows `y`.
+    pub fn part(&self, x: Range<usize>, y: Range<usize>) -> Vec<f32> {
+        match self {
+            Linear::Raw(r) => r.linear_part(x, y),
+            Linear::Image(i) => std::mem::take(&mut i.part(x, y).data),
+        }
+    }
+
     /// Width and height once turned upright.
     pub fn oriented_size(&self, orientation: u32) -> (usize, usize) {
         let (k, _) = orientation_steps(orientation);
@@ -870,6 +910,22 @@ pub fn measure_and_downscale(
         })
         .collect();
     (stats, images)
+}
+
+/// Columns `x` and rows `y` of `lin` reduced to `size` (see
+/// [`pipeline::downscale`](crate::pipeline::downscale)), from only the pixels they are made of.
+pub fn reduced_part(lin: &Linear, size: (usize, usize), x: Range<usize>, y: Range<usize>) -> Image {
+    let (w, h) = (lin.width(), lin.height());
+    if size == (w, h) {
+        return Image::from_vec(x.len(), y.len(), lin.part(x, y));
+    }
+    let (mut d, sx, sy) = crate::pipeline::Downscaler::part((w, h), size, x, y);
+    for y0 in sy.clone().step_by(256) {
+        let rows = lin.part(sx.clone(), y0..(y0 + 256).min(sy.end));
+        d.add(&rows);
+        crate::buf::give(rows);
+    }
+    d.finish()
 }
 
 /// [`measure_exposure`] of a [`Linear`] frame.
@@ -1000,6 +1056,22 @@ mod tests {
                 &lin.oriented_rows(&m, o, 3, oh - 2),
                 &apply_matrix_oriented_rows(&want, &m, o, 3, oh - 2)
             ));
+        }
+        // a part cut from the frame, reduced or not, is that part of the whole
+        for side in [700, 3000] {
+            let whole = crate::pipeline::downscale(&want, side);
+            let (w, h) = (whole.width, whole.height);
+            for (x, y) in [(3..w - 5, 2..h - 1), (0..40, 0..h), (w - 9..w, 4..5)] {
+                let got = reduced_part(&lin, (w, h), x.clone(), y.clone());
+                assert!(bits(&got.data, &whole.part(x, y).data));
+            }
+            for o in 1..=8 {
+                let up = apply_matrix_oriented(&whole, &m, o);
+                let (x, y) = (1..up.width - 2, 3..up.height - 4);
+                let (sx, sy) = source_part(o, (w, h), x.clone(), y.clone());
+                let got = apply_matrix_oriented(&whole.part(sx, sy), &m, o);
+                assert!(bits(&got.data, &up.part(x, y).data));
+            }
         }
         let (stats, views) = measure_and_downscale(&lin, &md, &[700, 3000]);
         let ex = measure_exposure(&want, &md);

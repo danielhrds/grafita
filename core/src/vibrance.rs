@@ -66,7 +66,8 @@ pub fn cast(samples: [Vec<f32>; 3], p: &Params) -> [f32; 3] {
     cast.map(|v| (v / norm).powf(p.chroma_vibrance_cast))
 }
 
-fn scene_cast(img: &Image, p: &Params) -> [f32; 3] {
+/// [`cast`] of a whole frame.
+pub fn scene_cast(img: &Image, p: &Params) -> [f32; 3] {
     let mut samples: [Vec<f32>; 3] = Default::default();
     if p.chroma_vibrance_cast > 0.0 {
         let step = cast_step(img.width, img.height);
@@ -78,8 +79,13 @@ fn scene_cast(img: &Image, p: &Params) -> [f32; 3] {
 }
 
 pub fn apply(ws: &Image, p: &Params) -> Image {
+    apply_with(ws, scene_cast(ws, p), p)
+}
+
+/// [`apply`] with the scene's colour from [`scene_cast`].
+pub fn apply_with(ws: &Image, cast: [f32; 3], p: &Params) -> Image {
     let mut out = ws.clone();
-    apply_in_place(&mut out.data, scene_cast(ws, p), p);
+    apply_in_place(&mut out.data, cast, p);
     out
 }
 

@@ -203,7 +203,7 @@ class Engine(private val context: Context) {
         val (pb, pn) = utf8(overrides(params))
         val us = Native.render(handle, pb, pn, out, view)
         if (us < 0) throw error()
-        lastAuto = text(5).split(' ').takeIf { it.size == 2 }?.let { (ev, held) -> ev.toFloatOrNull()?.let { it to (held == "1") } }
+        readAuto()
         val bmp = bitmaps[view][next[view]]!!
         next[view] = 1 - next[view]
         val t = System.nanoTime()
@@ -216,9 +216,13 @@ class Engine(private val context: Context) {
         bmp to us / 1000.0
     }
 
-    /** Automatic exposure of the last preview render (EV) and whether a limit held it back. */
+    /** Automatic exposure of the last preview or zoom render (EV) and whether a limit held it back. */
     var lastAuto: Pair<Float, Boolean>? = null
         private set
+
+    private fun readAuto() {
+        lastAuto = text(5).split(' ').takeIf { it.size == 2 }?.let { (ev, held) -> ev.toFloatOrNull()?.let { it to (held == "1") } }
+    }
 
     class Exported(val file: String, val seconds: Double, val width: Int, val height: Int,
                    val reduced: Boolean)
@@ -258,11 +262,16 @@ class Engine(private val context: Context) {
     /** A part of the frame rendered for a zoomed view, and where it is, from 0 to 1 of the whole frame. */
     class Detail(val bitmap: Bitmap, val left: Float, val top: Float, val right: Float, val bottom: Float)
 
+    /** Bitmaps for [detail], used in turn so that the one on screen is never drawn into. */
+    private val details = arrayOfNulls<Bitmap>(2)
+    private var nextDetail = 0
+
     /**
      * Renders the part of the frame from (`left`, `top`) to (`right`, `bottom`), each from 0 to
-     * 1, as the export would, with about `width` pixels across: at full size when that many or
-     * more are needed, otherwise from the frame reduced to fit. Null while the photo is still
-     * opening.
+     * 1, with about `width` pixels across: at full size when that many or more are needed,
+     * otherwise from the frame reduced to fit. The same part again takes only what the
+     * parameters changed. Its bitmap is reused by the second render after this one. Null while
+     * the photo is still opening.
      */
     suspend fun detail(params: Map<String, Float>, left: Float, top: Float, right: Float, bottom: Float, width: Int): Detail? =
         withContext(thread) {
@@ -274,19 +283,22 @@ class Engine(private val context: Context) {
             val y0 = floor(top * h).toInt().coerceIn(0, h - 1)
             val x1 = ceil(right * w).toInt().coerceIn(x0 + 1, w)
             val y1 = ceil(bottom * h).toInt().coerceIn(y0 + 1, h)
-            val bmp = Bitmap.createBitmap(x1 - x0, y1 - y0, Bitmap.Config.ARGB_8888)
+            val bmp = details[nextDetail]?.takeIf { it.width == x1 - x0 && it.height == y1 - y0 }
+                ?: Bitmap.createBitmap(x1 - x0, y1 - y0, Bitmap.Config.ARGB_8888).also { details[nextDetail] = it }
+            nextDetail = 1 - nextDetail
             val (pb, pn) = utf8(overrides(params))
-            val t = System.nanoTime()
-            val us = Native.export(handle, pb, pn, bmp, long, x0, y0, DETAIL_BAND_BUDGET, false)
-            if (us < 0) {
-                bmp.recycle()
-                return@withContext null
-            }
-            android.util.Log.i(
-                "grafita", "detail %d x %d of %d x %d: %.2f s".format(x1 - x0, y1 - y0, w, h, (System.nanoTime() - t) / 1e9),
-            )
+            val us = Native.zoom(handle, pb, pn, bmp, long, x0, y0)
+            if (us < 0) return@withContext null
+            readAuto()
+            android.util.Log.d("grafita", "%s  total %.1f ms".format(text(2), us / 1000.0))
             Detail(bmp, x0.toFloat() / w, y0.toFloat() / h, x1.toFloat() / w, y1.toFloat() / h)
         }
+
+    /** Frees what [detail] keeps between renders, once the zoom is over. */
+    suspend fun endDetail() = withContext(thread) {
+        if (handle != 0L) Native.endZoom(handle)
+        details.fill(null)
+    }
 
     /** Width and height of a full-size export. */
     suspend fun fullSize(): Pair<Int, Int> = withContext(thread) { Native.size(handle, 2) to Native.size(handle, 3) }
@@ -357,18 +369,47 @@ class Engine(private val context: Context) {
     ): Map<String, Double> =
         withContext(thread) {
             val out = pixels[view] ?: throw Exception("no photo open")
-            moves.mapValues { (key, delta) ->
-                val base = look[key] ?: 0f
-                val times = (0 until 7).map { i ->
-                    val v = if (i % 2 == 0) base + delta else base
-                    val (pb, pn) = utf8(overrides(look + (key to v)))
-                    val us = Native.render(handle, pb, pn, out, view)
-                    if (us < 0) throw error()
-                    us / 1000.0
-                }.drop(1).sorted()
-                times[times.size / 2]
-            }
+            moveEach(moves, look) { pb, pn -> Native.render(handle, pb, pn, out, view) }
         }
+
+    /**
+     * [benchmark] of a `width` x `height` part of the photo at full size, as a zoom renders it.
+     * "new" is the first render of a part and "moved" that of a part next to it.
+     */
+    suspend fun benchmarkZoom(
+        moves: Map<String, Float>, look: Map<String, Float>, width: Int, height: Int,
+    ): Map<String, Double> =
+        withContext(thread) {
+            val (w, h) = Native.size(handle, 2) to Native.size(handle, 3)
+            val bmp = Bitmap.createBitmap(minOf(width, w), minOf(height, h), Bitmap.Config.ARGB_8888)
+            val (x, y) = (w - bmp.width) / 2 to (h - bmp.height) / 2
+            val at = { left: Int -> { pb: ByteBuffer, pn: Int -> Native.zoom(handle, pb, pn, bmp, 0, left, y) } }
+            val fresh = median {
+                Native.endZoom(handle)
+                timed(look, at(x))
+            }
+            val moved = median { i -> timed(look, at(if (i % 2 == 0) x / 2 else x)) }
+            val each = moveEach(moves, look, at(x))
+            Native.endZoom(handle)
+            mapOf("new" to fresh, "moved" to moved) + each
+        }
+
+    private fun moveEach(
+        moves: Map<String, Float>, look: Map<String, Float>, render: (ByteBuffer, Int) -> Long,
+    ): Map<String, Double> = moves.mapValues { (key, delta) ->
+        val base = look[key] ?: 0f
+        median { i -> timed(look + (key to if (i % 2 == 0) base + delta else base), render) }
+    }
+
+    private fun timed(params: Map<String, Float>, render: (ByteBuffer, Int) -> Long): Double {
+        val (pb, pn) = utf8(overrides(params))
+        val us = render(pb, pn)
+        if (us < 0) throw error()
+        return us / 1000.0
+    }
+
+    /** The median of six runs after a first one. */
+    private fun median(run: (Int) -> Double): Double = List(7, run).drop(1).sorted()[3]
 
     fun close() {
         if (handle != 0L) Native.close(handle)
@@ -382,8 +423,6 @@ class Engine(private val context: Context) {
         /** Most memory for the band: on the S25 a 200 MP render takes 20-22 s with 1 GB, 16-18 s
          *  with 1.5 to 2.5 GB. */
         const val BAND_BUDGET_MAX = 2L shl 30
-        /** Band memory for a zoomed detail, kept small since the editor holds its frames meanwhile. */
-        const val DETAIL_BAND_BUDGET = 384L shl 20
         /** What an export keeps for the whole frame, per pixel: the reduced halation, highlight
          *  and grain fields come to about 1 byte. */
         const val FRAME_BYTES_PER_PIXEL = 2.0

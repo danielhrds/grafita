@@ -5,7 +5,7 @@
 
 use crate::buf;
 use crate::color::{ACESCG_Y, SCENE_GREY, dot, smoothstep};
-use crate::image::Image;
+use crate::image::{Image, Part};
 use std::sync::Mutex;
 
 use crate::parallel::{map_px, run, threads, update_px};
@@ -35,6 +35,45 @@ fn guided_coeffs(small: &[f32], sw: usize, sh: usize, radius: f32, eps: f32) -> 
     }
     let (a, b) = (box_2d(&a, sw, r), box_2d(&b, sw, r));
     a.iter().zip(&b).flat_map(|(a, b)| [*a, *b]).collect()
+}
+
+/// The guided filter's half that sees the whole frame: its coefficients at the reduced size.
+pub struct Guide {
+    ab: Vec<f32>,
+    size: (usize, usize),
+}
+
+impl Guide {
+    fn of(log_y: &[f32], w: usize, h: usize, p: &Params) -> Self {
+        let (sw, sh) = work_size(w, h);
+        let small = resize(log_y, w, h, sw, sh, None);
+        let edge = p.highlight_compress_edge;
+        let ab = guided_coeffs(&small, sw, sh, p.highlight_compress_radius, edge * edge);
+        let size = (sw, sh);
+        Self { ab, size }
+    }
+
+    pub fn new(ws: &Image, p: &Params) -> Self {
+        let (y, log_y) = luminance(&ws.data);
+        let g = Self::of(&log_y, ws.width, ws.height, p);
+        buf::give(log_y);
+        buf::give(y);
+        g
+    }
+
+    /// The [`base`] of the pixels `ws` of `part`, whose frame is the guide's `ev` stops brighter.
+    pub fn base(&self, ws: &Image, part: &Part, ev: f32) -> Vec<f32> {
+        let ((sw, sh), (w, h)) = (self.size, part.frame);
+        let ab = Resizer::new(Filter::Bilinear, sw, sh, 2, w, h, None)
+            .part(part.x.clone(), part.y.clone())
+            .rows(&self.ab, 0, part.y.len());
+        let (y, log_y) = luminance(&ws.data);
+        let out = map_px::<2, 1, _>(&ab, |i, [a, b]| [a * (log_y[i] - ev) + b + ev]);
+        for v in [ab, y, log_y] {
+            buf::give(v);
+        }
+        out
+    }
 }
 
 /// The base from coefficients brought to full size for the same pixels as `log_y`.
@@ -105,6 +144,22 @@ fn base_of(log_y: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
     guided_base(log_y, w, h, p.highlight_compress_radius, edge * edge)
 }
 
+/// The brightest log luminance and channel values of a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Peak {
+    log: f32,
+    top: [f32; 3],
+}
+
+impl Peak {
+    fn of(rgb: &[f32], log_y: &[f32]) -> Self {
+        Self {
+            log: log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)),
+            top: channel_max(rgb),
+        }
+    }
+}
+
 /// The smooth base (log2 luminance over mid grey) that `compress` works on. It reads only the
 /// frame, `highlight_compress_radius` and `highlight_compress_edge`. Scaling the frame by g
 /// shifts it by log2(g): the guided filter keeps a constant offset (the mean moves with it,
@@ -118,36 +173,42 @@ pub fn base(ws: &Image, p: &Params) -> Vec<f32> {
 }
 
 pub fn compress(ws: &Image, p: &Params) -> Image {
-    compress_with(ws, p, None)
-}
-
-/// [`compress`] with a kept [`base`] of this frame at another exposure and the EV from that
-/// exposure to this one.
-pub fn compress_with(ws: &Image, p: &Params, kept: Option<(&[f32], f32)>) -> Image {
     let mut out = ws.clone();
-    compress_in_place(&mut out, p, kept);
+    compress_in_place(&mut out, p);
     out
 }
 
-/// [`compress_with`] written over `ws`.
-pub fn compress_in_place(ws: &mut Image, p: &Params, kept: Option<(&[f32], f32)>) {
+/// [`compress`] from the frame's base made at an exposure `shift` stops lower, and its [`Peak`].
+/// For a part of a frame, `peak` is that of the whole.
+pub fn compress_from(
+    ws: &Image,
+    p: &Params,
+    base: &[f32],
+    shift: f32,
+    peak: Option<Peak>,
+) -> (Image, Peak) {
+    let mut out = ws.clone();
+    let (y, log_y) = luminance(&ws.data);
+    let peak = peak.unwrap_or_else(|| Peak::of(&ws.data, &log_y));
+    if peak.log > p.highlight_compress_ev {
+        squeeze(&mut out.data, &y, &log_y, base, shift, peak.top, p);
+    }
+    buf::give(log_y);
+    buf::give(y);
+    (out, peak)
+}
+
+/// [`compress`] written over `ws`.
+pub fn compress_in_place(ws: &mut Image, p: &Params) {
     if p.highlight_compress <= 0.0 {
         return;
     }
     let (y, log_y) = luminance(&ws.data);
-    if log_y.iter().fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= p.highlight_compress_ev {
-        buf::give(log_y);
-        buf::give(y);
-        return;
-    }
-    let own = kept
-        .is_none()
-        .then(|| base_of(&log_y, ws.width, ws.height, p));
-    let (base, shift) = kept.unwrap_or_else(|| (own.as_deref().unwrap(), 0.0));
-    let top = channel_max(&ws.data);
-    squeeze(&mut ws.data, &y, &log_y, base, shift, top, p);
-    if let Some(b) = own {
-        buf::give(b);
+    let peak = Peak::of(&ws.data, &log_y);
+    if peak.log > p.highlight_compress_ev {
+        let base = base_of(&log_y, ws.width, ws.height, p);
+        squeeze(&mut ws.data, &y, &log_y, &base, 0.0, peak.top, p);
+        buf::give(base);
     }
     buf::give(log_y);
     buf::give(y);
@@ -271,7 +332,7 @@ mod tests {
         let mut brighter = img.clone();
         brighter.data.iter_mut().for_each(|v| *v *= 1.7);
         let direct = compress(&brighter, &p);
-        let reused = compress_with(&brighter, &p, Some((&kept, 1.7f32.log2())));
+        let reused = compress_from(&brighter, &p, &kept, 1.7f32.log2(), None).0;
         for (a, b) in direct.data.iter().zip(&reused.data) {
             assert!((a - b).abs() <= 1e-4 * a.abs().max(1.0), "{a} {b}");
         }

@@ -30,6 +30,16 @@ object Native {
         handle: Long, params: ByteBuffer, paramsLen: Int, out: ByteBuffer, view: Int,
     ): Long
 
+    /** Renders the part of the photo at (`x`, `y`) as large as `bitmap` (RGBA 8888) into it, from
+     *  the photo reduced to `longSide` (0: full size). Rendering the same part again runs only
+     *  what the parameters changed. Microseconds taken, or -1. */
+    external fun zoom(
+        handle: Long, params: ByteBuffer, paramsLen: Int, bitmap: Bitmap, longSide: Int, x: Int, y: Int,
+    ): Long
+
+    /** Drops the part kept by [zoom]. */
+    external fun endZoom(handle: Long)
+
     /** Renders a band of rows at a time, each peaking near `budget` bytes, and writes the part
      *  of the image at (`x`, `y`) as large as `bitmap` (RGBA 8888) into it, with `dither` the
      *  noise that keeps JPEG compression from banding smooth gradients. Microseconds taken,
@@ -46,7 +56,7 @@ object Native {
     /** Upright export size for a long side of at most `longSide` (0: full), as width shl 32 or height. */
     external fun exportSize(handle: Long, longSide: Int): Long
 
-    /** 0: photo summary; 1: last error; 2: timings of the last preview render. Returns bytes written. */
+    /** 0: photo summary; 1: last error; 2: timings of the last preview or zoom render. Returns bytes written. */
     external fun text(handle: Long, what: Int, out: ByteBuffer): Int
 
     external fun get(handle: Long, key: ByteBuffer, keyLen: Int): Float

@@ -4,10 +4,10 @@
 //! Gaussians of widths radius * sqrt(k), weights halving; wide ones run on a reduced copy.
 
 use crate::buf;
-use crate::image::Image;
+use crate::image::{Image, Part};
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
-use crate::resample::{Filter, Resizer, gaussian_blur, reduce_ch};
+use crate::resample::{Filter, Resizer, box_radius, gaussian_blur, reduce_ch};
 
 const BOUNCES: usize = 3;
 const DECAY: f64 = 0.5;
@@ -27,6 +27,13 @@ pub fn reduction(w: usize, h: usize, radius: f32) -> usize {
     ((radius_px / MIN_SIGMA).floor() as usize).max(1)
 }
 
+/// Pixels around a part of a `w` x `h` frame that its field reads.
+pub fn margin(w: usize, h: usize, radius: f32) -> usize {
+    let f = reduction(w, h, radius);
+    let widest = kernel(radius as f64 * w.max(h) as f64)[BOUNCES - 1].1 / f as f64;
+    (3 * box_radius(widest) + 2) * f
+}
+
 /// The positive part of rows of a `w` pixels wide frame, averaged over `f` x `f` blocks. Rows
 /// taken in runs that start at multiples of `f` give, put together, the reduction of the frame.
 pub fn reduce_rows(rows: &[f32], w: usize, f: usize) -> Vec<f32> {
@@ -37,6 +44,22 @@ pub fn reduce_rows(rows: &[f32], w: usize, f: usize) -> Vec<f32> {
     let (r, _, _) = reduce_ch(&pos, w, rows.len() / (3 * w), 3, f);
     buf::give(pos);
     r
+}
+
+/// The sum of the three Gaussians for a radius of `radius_px` pixels of `img`, `w` wide.
+fn blur(img: Vec<f32>, w: usize, radius_px: f64) -> Vec<f32> {
+    let mut out = buf::zeros(img.len());
+    for (k, s) in kernel(radius_px) {
+        let b = gaussian_blur(&img, w, 3, s);
+        for_chunks(&mut out, 3 * 4096, |start, part| {
+            for (o, v) in part.iter_mut().zip(&b[start..]) {
+                *o += k * v;
+            }
+        });
+        buf::give(b);
+    }
+    buf::give(img);
+    out
 }
 
 /// The halation field of a frame, kept at the reduced size it is blurred at and brought to
@@ -50,20 +73,9 @@ pub struct Field {
 impl Field {
     /// The field of a `w` x `h` frame from [`reduce_rows`] of all of it.
     pub fn new(reduced: Vec<f32>, w: usize, h: usize, radius: f32) -> Self {
-        let radius_px = radius as f64 * w.max(h) as f64;
         let f = reduction(w, h, radius);
         let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
-        let mut small = buf::zeros(reduced.len());
-        for (k, s) in kernel(radius_px) {
-            let b = gaussian_blur(&reduced, sw, 3, s / f as f64);
-            for_chunks(&mut small, 3 * 4096, |start, part| {
-                for (o, v) in part.iter_mut().zip(&b[start..]) {
-                    *o += k * v;
-                }
-            });
-            buf::give(b);
-        }
-        buf::give(reduced);
+        let small = blur(reduced, sw, radius as f64 * w.max(h) as f64 / f as f64);
         let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
         let up = (f > 1).then(|| Resizer::new(Filter::Bilinear, sw, sh, 3, w, h, bbox));
         Self { small, up, w }
@@ -89,6 +101,39 @@ pub fn field(ws: &Image, radius: f32) -> Vec<f32> {
     let f = reduction(ws.width, ws.height, radius);
     let reduced = reduce_rows(&ws.data, ws.width, f);
     Field::new(reduced, ws.width, ws.height, radius).rows(0, ws.height)
+}
+
+/// [`field`] of the frame `part` lies in, over that part. `ws` holds the pixels of `around`,
+/// which reaches [`margin`] pixels past `part` or to the frame's edge.
+pub fn field_part(ws: &Image, around: &Part, part: &Part, radius: f32) -> Vec<f32> {
+    let (w, h) = part.frame;
+    let f = reduction(w, h, radius);
+    // whole blocks of the frame's own grid
+    let snap = |r: &std::ops::Range<usize>, n: usize| {
+        r.start.div_ceil(f)..if r.end == n { n.div_ceil(f) } else { r.end / f }
+    };
+    let (bx, by) = (snap(&around.x, w), snap(&around.y, h));
+    let blocks = Part {
+        frame: part.frame,
+        x: bx.start * f..(bx.end * f).min(w),
+        y: by.start * f..(by.end * f).min(h),
+    };
+    let (cx, cy) = blocks.within(around);
+    let src = ws.part(cx, cy);
+    let small = reduce_rows(&src.data, src.width, f);
+    let small = blur(
+        small,
+        bx.len(),
+        radius as f64 * part.long() as f64 / f as f64,
+    );
+    let bbox = Some((0.0, 0.0, w as f64 / f as f64, h as f64 / f as f64));
+    let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
+    let mut up =
+        Resizer::new(Filter::Bilinear, sw, sh, 3, w, h, bbox).part(part.x.clone(), part.y.clone());
+    up.source_part(bx, by);
+    let out = up.rows(&small, 0, part.y.len());
+    buf::give(small);
+    out
 }
 
 /// Adds a `field` from [`field`] to `ws` with the strengths in `p`.

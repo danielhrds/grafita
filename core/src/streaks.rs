@@ -6,9 +6,10 @@
 //! way; here it is drawn from the image, so only lights inside the frame streak.
 
 use crate::color::{ACESCG_TO_LMS_SRGB, ACESCG_Y, M3, OKLAB_M2_INV, SCENE_GREY, mul};
-use crate::image::Image;
+use crate::image::{Image, Part};
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
+use crate::resample::{Filter, Resizer};
 
 /// Oklab chroma of the streak colour at full `streak_color`.
 const CHROMA: f32 = 0.21;
@@ -72,6 +73,14 @@ pub fn field_rows(rows: &[f32], w: usize, long: usize, p: &Params, gain: f32) ->
     let length = (p.streak_length * long as f32).max(1.0);
     spread_rows(&mut f, w, (-1.0 / length).exp());
     f
+}
+
+/// The [`field`] of a frame `w` pixels wide brought to `part` of the same frame at another size.
+pub fn part(field: &[f32], w: usize, part: &Part) -> Vec<f32> {
+    let (fw, fh) = part.frame;
+    Resizer::new(Filter::Bilinear, w, field.len() / w, 1, fw, fh, None)
+        .part(part.x.clone(), part.y.clone())
+        .rows(field, 0, part.y.len())
 }
 
 /// Adds a [`field`] to `img`.

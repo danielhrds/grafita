@@ -1,4 +1,7 @@
+use std::ops::Range;
+
 use crate::buf;
+use crate::parallel::for_chunks;
 
 /// Interleaved RGB f32 frame, row-major.
 #[derive(Debug, PartialEq)]
@@ -41,6 +44,48 @@ impl Image {
 
     pub fn pixels(&self) -> usize {
         self.width * self.height
+    }
+
+    /// Columns `x` and rows `y` of the frame.
+    pub fn part(&self, x: Range<usize>, y: Range<usize>) -> Self {
+        let mut out = Self::uninit(x.len(), y.len());
+        let row = x.len() * 3;
+        for_chunks(&mut out.data, row, |start, dst| {
+            let at = ((y.start + start / row) * self.width + x.start) * 3;
+            dst.copy_from_slice(&self.data[at..at + row]);
+        });
+        out
+    }
+}
+
+/// A run of columns and rows of a larger frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// width and height of the frame
+    pub frame: (usize, usize),
+    pub x: Range<usize>,
+    pub y: Range<usize>,
+}
+
+impl Part {
+    pub fn long(&self) -> usize {
+        self.frame.0.max(self.frame.1)
+    }
+
+    /// The part with `by` more pixels on each side, as far as the frame goes.
+    pub fn grown(&self, by: usize) -> Self {
+        let grow = |r: &Range<usize>, n: usize| r.start.saturating_sub(by)..(r.end + by).min(n);
+        Self {
+            frame: self.frame,
+            x: grow(&self.x, self.frame.0),
+            y: grow(&self.y, self.frame.1),
+        }
+    }
+
+    /// Columns and rows of this part inside `outer`, a part of the same frame that holds it.
+    pub fn within(&self, outer: &Part) -> (Range<usize>, Range<usize>) {
+        let sub = |r: &Range<usize>, o: &Range<usize>| r.start - o.start..r.end - o.start;
+        (sub(&self.x, &outer.x), sub(&self.y, &outer.y))
     }
 }
 

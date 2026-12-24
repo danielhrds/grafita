@@ -4,7 +4,7 @@
 //! scaled up with a bicubic filter. The pattern is seeded from the image, so the same photo
 //! always gets the same grain; it is statistically, not numerically, the reference's.
 
-use crate::image::Image;
+use crate::image::{Image, Part};
 use crate::parallel::{for_chunks, map_px, update_px};
 use crate::params::Params;
 use crate::resample::{Filter, Resizer, resize_with};
@@ -119,6 +119,24 @@ impl Layer {
             Layer::Scaled { small, up } => up.rows(small, y0, y1),
         }
     }
+
+    fn part(&self, part: &Part) -> Vec<f32> {
+        let (w, h) = part.frame;
+        match self {
+            Layer::Full { seed } => {
+                let rows = noise_rows(*seed, w, part.y.start, part.y.end);
+                let mut out = crate::buf::take(part.x.len() * part.y.len());
+                for (d, s) in out.chunks_mut(part.x.len()).zip(rows.chunks(w)) {
+                    d.copy_from_slice(&s[part.x.clone()]);
+                }
+                crate::buf::give(rows);
+                out
+            }
+            Layer::Scaled { small, up } => Resizer::new(Filter::Bicubic, up.w, up.h, 1, w, h, None)
+                .part(part.x.clone(), part.y.clone())
+                .rows(small, 0, part.y.len()),
+        }
+    }
 }
 
 impl Drop for Layer {
@@ -179,8 +197,14 @@ impl Mix {
     }
 
     fn rows(&self, w: usize, y0: usize, y1: usize) -> Vec<f32> {
-        let fine = self.fine.rows(w, y0, y1);
-        let coarse = self.coarse.rows(w, y0, y1);
+        self.blend(self.fine.rows(w, y0, y1), self.coarse.rows(w, y0, y1))
+    }
+
+    fn part(&self, part: &Part) -> Vec<f32> {
+        self.blend(self.fine.part(part), self.coarse.part(part))
+    }
+
+    fn blend(&self, fine: Vec<f32>, coarse: Vec<f32>) -> Vec<f32> {
         let (a, b) = (self.a, self.b);
         let out = map_px::<1, 1, _>(&fine, |i, [f]| [a * f + b * coarse[i]]);
         crate::buf::give(fine);
@@ -277,6 +301,14 @@ impl Banded {
         Fields {
             mono: self.mono.rows(self.w, y0, y1),
             colour: self.colour.iter().map(|m| m.rows(self.w, y0, y1)).collect(),
+        }
+    }
+
+    /// The fields of `part` of the frame.
+    pub fn part(&self, part: &Part) -> Fields {
+        Fields {
+            mono: self.mono.part(part),
+            colour: self.colour.iter().map(|m| m.part(part)).collect(),
         }
     }
 }

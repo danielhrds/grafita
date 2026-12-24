@@ -42,7 +42,8 @@ export can be edited again from its DNG.
 ## Timing on the phone
 
 Opening a photo with the `benchmark` extra moves a few parameters back and forth after it
-opens, as sliders would, and logs the median preview time of each (tag `grafita`):
+opens, as sliders would, and logs the median time of each (tag `grafita`) in the preview, in
+the smaller one shown while a slider moves and in a zoomed part:
 
 ```
 adb shell am start -a android.intent.action.VIEW -t image/x-adobe-dng   -d file:///sdcard/Android/data/io.github.danielhrds.grafita/files/photo.dng   --ez benchmark true -n io.github.danielhrds.grafita/.MainActivity
